@@ -20,6 +20,7 @@ const dailyMenuSchema = new mongoose.Schema({
     weekdayMenu: {
         lunchSabji: { type: String, default: '' },
         dinnerSabji: { type: String, default: '' },
+        paneerSabji: { type: String, default: 'Paneer Butter Masala' },
         fixedPrice: { type: Number, default: 99 },
         // Distinct Menu Items for Lunch vs Dinner
         lunchItems: {
@@ -42,11 +43,45 @@ const dailyMenuSchema = new mongoose.Schema({
         }],
         extraRotiPrice: { type: Number, default: 10 }
     },
+    // Three Thali Options (Regular, Desi Special, Paneer Special)
+    thalis: {
+        regular: {
+            name: { type: String, default: 'Regular Thali' },
+            price: { type: Number, default: 99 },
+            isAvailable: { type: Boolean, default: true },
+            image: { type: String, default: '/thali-regular.jpg' },
+            items: {
+                type: [String],
+                default: ['1 Seasonal Sabji', '4 Roti, Dal', 'Rice', 'Salad']
+            }
+        },
+        desiSpecial: {
+            name: { type: String, default: 'Desi Special Thali' },
+            price: { type: Number, default: 119 },
+            isAvailable: { type: Boolean, default: true },
+            image: { type: String, default: '/thali-desi.jpg' },
+            items: {
+                type: [String],
+                default: ['1 Seasonal Sabji', 'Dal', '6 Ghee Roti / Chawal', 'Boondi Raita', 'Lahsun Chutney', 'Salad']
+            }
+        },
+        paneerSpecial: {
+            name: { type: String, default: 'Paneer Special Thali' },
+            price: { type: Number, default: 199 },
+            isAvailable: { type: Boolean, default: true },
+            image: { type: String, default: '/thali-paneer.jpg' },
+            items: {
+                type: [String],
+                default: ['1 Paneer Sabji', 'Dal', '4 Ghee Roti', 'Jeera Rice', 'Boondi Raita', 'Salad', '1 Gulab Jamun']
+            }
+        }
+    },
     // Sunday Configuration
     sundayMenu: {
         specialItemName: { type: String, default: '' },
         price: { type: Number, default: 0 }, // Admin editable
-        isDinnerSlotOpen: { type: Boolean, default: false } // Admin toggle
+        isDinnerSlotOpen: { type: Boolean, default: false }, // Admin toggle
+        image: { type: String, default: '' }
     },
     // Stats (Denormalized for quick access, or computed)
     stats: {

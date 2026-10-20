@@ -47,33 +47,47 @@ const ensureReferences = async () => {
         });
     }
 
-    // 2. Get/Create Menu Items
-    let dailyItem = await MenuItem.findOne({ name: "DAILY HOME-MADE THALI", storeId: store._id });
-    if (!dailyItem) {
-        dailyItem = await MenuItem.create({
+    // 2. Get/Create Menu Items for the 3 Thalis
+    let regularItem = await MenuItem.findOne({ name: "Regular Thali", storeId: store._id });
+    if (!regularItem) {
+        regularItem = await MenuItem.create({
             storeId: store._id,
-            name: "DAILY HOME-MADE THALI",
+            name: "Regular Thali",
             price: 99,
             category: "Homemade Food",
-            description: "Daily special homemade thali",
+            description: "Regular Thali with 1 Seasonal Sabji, 4 Roti, Dal, Rice, Salad",
             foodType: "veg"
         });
     }
 
-    // Sunday Item creation logic removed as per request
-    // let sundayItem = await MenuItem.findOne({ name: "Sunday Special Thali", storeId: store._id });
-    // if (!sundayItem) {
-    //     sundayItem = await MenuItem.create({
-    //         storeId: store._id,
-    //         name: "Sunday Special Thali",
-    //         price: 120, // Default base price
-    //         category: "Homemade Food",
-    //         description: "Sunday special treat",
-    //         foodType: "veg"
-    //     });
-    // }
+    let desiItem = await MenuItem.findOne({ name: "Desi Special Thali", storeId: store._id });
+    if (!desiItem) {
+        desiItem = await MenuItem.create({
+            storeId: store._id,
+            name: "Desi Special Thali",
+            price: 119,
+            category: "Homemade Food",
+            description: "Desi Special Thali with 1 Seasonal Sabji, Dal, 6 Ghee Roti / Chawal, Boondi Raita, Lahsun Chutney, Salad",
+            foodType: "veg"
+        });
+    }
 
-    return { store, dailyItem };
+    let paneerItem = await MenuItem.findOne({ name: "Paneer Special Thali", storeId: store._id });
+    if (!paneerItem) {
+        paneerItem = await MenuItem.create({
+            storeId: store._id,
+            name: "Paneer Special Thali",
+            price: 199,
+            category: "Homemade Food",
+            description: "Paneer Special Thali with 1 Paneer Sabji, Dal, 4 Ghee Roti, Jeera Rice, Boondi Raita, Salad, 1 Gulab Jamun",
+            foodType: "veg"
+        });
+    }
+
+    // Legacy dailyItem fallback
+    let dailyItem = await MenuItem.findOne({ name: "DAILY HOME-MADE THALI", storeId: store._id }) || regularItem;
+
+    return { store, dailyItem, regularItem, desiItem, paneerItem };
 };
 
 // --- CORE BUSINESS LOGIC ---
@@ -211,6 +225,77 @@ exports.getTodayMenu = catchAsync(async (req, res, next) => {
         };
     }
 
+    // Three Thali Options (Regular, Desi Special, Paneer Special)
+    const regularPrice = menu.thalis?.regular?.price || menu.weekdayMenu?.fixedPrice || 99;
+    const desiPrice = menu.thalis?.desiSpecial?.price || 119;
+    const paneerPrice = menu.thalis?.paneerSpecial?.price || 199;
+    const paneerSabji = menu.weekdayMenu?.paneerSabji || "Paneer Butter Masala";
+
+    const regularItems = (menu.thalis?.regular?.items && menu.thalis.regular.items.length > 0)
+        ? menu.thalis.regular.items
+        : (menu.weekdayMenu?.lunchItems && menu.weekdayMenu.lunchItems.length > 0)
+            ? menu.weekdayMenu.lunchItems
+            : [
+                "1 Seasonal Sabji",
+                "4 Roti, Dal",
+                "Rice",
+                "Salad"
+            ];
+
+    const desiItems = (menu.thalis?.desiSpecial?.items && menu.thalis.desiSpecial.items.length > 0)
+        ? menu.thalis.desiSpecial.items
+        : [
+            "1 Seasonal Sabji",
+            "Dal",
+            "6 Ghee Roti / Chawal",
+            "Boondi Raita",
+            "Lahsun Chutney",
+            "Salad"
+        ];
+
+    const paneerItems = (menu.thalis?.paneerSpecial?.items && menu.thalis.paneerSpecial.items.length > 0)
+        ? menu.thalis.paneerSpecial.items
+        : [
+            "1 Paneer Sabji",
+            "Dal",
+            "4 Ghee Roti",
+            "Jeera Rice",
+            "Boondi Raita",
+            "Salad",
+            "1 Gulab Jamun"
+        ];
+
+    responseData.paneerSabji = paneerSabji;
+    responseData.thalis = {
+        regular: {
+            id: "regular",
+            name: "Regular Thali",
+            price: regularPrice,
+            isAvailable: menu.thalis?.regular?.isAvailable !== false,
+            image: menu.thalis?.regular?.image || "/thali-regular.jpg",
+            badge: "Everyday Value",
+            items: regularItems
+        },
+        desiSpecial: {
+            id: "desiSpecial",
+            name: "Desi Special Thali",
+            price: desiPrice,
+            isAvailable: menu.thalis?.desiSpecial?.isAvailable !== false,
+            image: menu.thalis?.desiSpecial?.image || "/thali-desi.jpg",
+            badge: "Desi Ghee & Raita",
+            items: desiItems
+        },
+        paneerSpecial: {
+            id: "paneerSpecial",
+            name: "Paneer Special Thali",
+            price: paneerPrice,
+            isAvailable: menu.thalis?.paneerSpecial?.isAvailable !== false,
+            image: menu.thalis?.paneerSpecial?.image || "/thali-paneer.jpg",
+            badge: "Royal Paneer Feast",
+            items: paneerItems
+        }
+    };
+
     res.status(200).json({
         success: true,
         data: responseData
@@ -298,6 +383,82 @@ exports.updateMenu = catchAsync(async (req, res, next) => {
         }
     }
 
+    // Update Thalis Configuration (Regular, Desi Special, Paneer Special)
+    if (!menu.thalis) {
+        menu.thalis = {
+            regular: { name: 'Regular Thali', price: 99, isAvailable: true, items: ['1 Seasonal Sabji', '4 Roti, Dal', 'Rice', 'Salad'] },
+            desiSpecial: { name: 'Desi Special Thali', price: 119, isAvailable: true, items: ['1 Seasonal Sabji', 'Dal', '6 Ghee Roti / Chawal', 'Boondi Raita', 'Lahsun Chutney', 'Salad'] },
+            paneerSpecial: { name: 'Paneer Special Thali', price: 199, isAvailable: true, items: ['1 Paneer Sabji', 'Dal', '4 Ghee Roti', 'Jeera Rice', 'Boondi Raita', 'Salad', '1 Gulab Jamun'] }
+        };
+    }
+
+    if (req.body.paneerSabji) {
+        menu.weekdayMenu.paneerSabji = req.body.paneerSabji;
+    }
+
+    if (req.body.regularPrice !== undefined) {
+        menu.thalis.regular.price = Number(req.body.regularPrice);
+        menu.weekdayMenu.fixedPrice = Number(req.body.regularPrice);
+    }
+    if (req.body.regularAvailable !== undefined) {
+        menu.thalis.regular.isAvailable = Boolean(req.body.regularAvailable);
+    }
+
+    if (req.body.desiPrice !== undefined) {
+        menu.thalis.desiSpecial.price = Number(req.body.desiPrice);
+    }
+    if (req.body.desiAvailable !== undefined) {
+        menu.thalis.desiSpecial.isAvailable = Boolean(req.body.desiAvailable);
+    }
+
+    if (req.body.paneerPrice !== undefined) {
+        menu.thalis.paneerSpecial.price = Number(req.body.paneerPrice);
+    }
+    if (req.body.paneerAvailable !== undefined) {
+        menu.thalis.paneerSpecial.isAvailable = Boolean(req.body.paneerAvailable);
+    }
+
+    // Save Thali Images (AI generated, uploaded, or default)
+    if (req.body.regularImage !== undefined) {
+        menu.thalis.regular.image = req.body.regularImage;
+    }
+    if (req.body.desiImage !== undefined) {
+        menu.thalis.desiSpecial.image = req.body.desiImage;
+    }
+    if (req.body.paneerImage !== undefined) {
+        menu.thalis.paneerSpecial.image = req.body.paneerImage;
+    }
+    if (req.body.sundayImage !== undefined) {
+        menu.sundayMenu.image = req.body.sundayImage;
+    }
+
+    // Save Thali Accompaniments / Items
+    const parseThaliItems = (val) => {
+        if (!val) return null;
+        if (Array.isArray(val)) return val.map(s => String(s).trim()).filter(Boolean);
+        if (typeof val === 'string') return val.split(',').map(s => s.trim()).filter(Boolean);
+        return null;
+    };
+
+    if (req.body.regularItems !== undefined) {
+        const parsed = parseThaliItems(req.body.regularItems);
+        if (parsed) {
+            menu.thalis.regular.items = parsed;
+        }
+    }
+    if (req.body.desiItems !== undefined) {
+        const parsed = parseThaliItems(req.body.desiItems);
+        if (parsed) {
+            menu.thalis.desiSpecial.items = parsed;
+        }
+    }
+    if (req.body.paneerItems !== undefined) {
+        const parsed = parseThaliItems(req.body.paneerItems);
+        if (parsed) {
+            menu.thalis.paneerSpecial.items = parsed;
+        }
+    }
+
     const wasServiceOff = menu.isServiceOff;
 
     if (isServiceOff !== undefined) {
@@ -375,7 +536,7 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
                     orderId: existingOrder._id,
                     mealType: existingOrder.metadata?.mealType || slot,
                     plates: existingOrder.items?.[0]?.quantity || quantity,
-                    deliveryTime: slot === 'Lunch' ? '12:30–2:00 PM' : '8:00–9:00 PM',
+                    deliveryTime: slot === 'Lunch' ? '11:30 AM–2:00 PM' : '7:30–10:00 PM',
                     paymentMode: 'COD (Cash on Delivery)',
                     deliveryCharge: existingOrder.deliveryCharge || 0,
                     totalAmount: existingOrder.finalPrice
@@ -416,42 +577,52 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
         return next(new AppError('Invalid slot', 400));
     }
 
-    // Determine Item & Price
+    // Determine Thali Type & Server-side Validated Price (Do not trust client itemsTotal)
     const refs = await ensureReferences();
-    let selectedMenuItem;
-    let itemsPrice = 0;
+    const thaliTypeRaw = (req.body.thaliType || 'regular').toLowerCase();
+    let thaliType = 'regular';
+    let thaliName = 'Regular Thali';
+    let unitPrice = 99;
+    let selectedMenuItem = refs.regularItem || refs.dailyItem;
 
-    // Use frontend calculated total if available (trusting frontend for now for simple extra items logic)
-    // Otherwise fallback to server-side calc
-    if (req.body.itemsTotal) {
-        itemsPrice = Number(req.body.itemsTotal);
-    } else if (req.body.totalPrice && req.body.items) {
-        if (req.body.deliveryCharge !== undefined) {
-            itemsPrice = Math.max(0, Number(req.body.totalPrice) - Number(req.body.deliveryCharge));
-        } else {
-            itemsPrice = Number(req.body.totalPrice);
+    if (thaliTypeRaw.includes('desi') || thaliTypeRaw === 'desispecial') {
+        thaliType = 'desiSpecial';
+        thaliName = 'Desi Special Thali';
+        unitPrice = menu.thalis?.desiSpecial?.price || 119;
+        selectedMenuItem = refs.desiItem || refs.dailyItem;
+        if (menu.thalis?.desiSpecial && menu.thalis.desiSpecial.isAvailable === false) {
+            return next(new AppError('Desi Special Thali is currently not available', 400));
         }
-    } else if (menu.dayOfWeek === 'Sunday') {
-        // Hybrid Sunday Logic
-        if (slot === 'Lunch') {
-            const dailyPrice = menu.weekdayMenu.fixedPrice || 99;
-            itemsPrice = dailyPrice * quantity;
-        } else {
-            const sundayPrice = menu.sundayMenu.price || 120;
-            itemsPrice = sundayPrice * quantity;
+    } else if (thaliTypeRaw.includes('paneer') || thaliTypeRaw === 'paneerspecial') {
+        thaliType = 'paneerSpecial';
+        thaliName = 'Paneer Special Thali';
+        unitPrice = menu.thalis?.paneerSpecial?.price || 199;
+        selectedMenuItem = refs.paneerItem || refs.dailyItem;
+        if (menu.thalis?.paneerSpecial && menu.thalis.paneerSpecial.isAvailable === false) {
+            return next(new AppError('Paneer Special Thali is currently not available', 400));
         }
     } else {
-        const dailyPrice = menu.weekdayMenu.fixedPrice || 99;
-        itemsPrice = dailyPrice * quantity;
+        thaliType = 'regular';
+        thaliName = 'Regular Thali';
+        if (menu.dayOfWeek === 'Sunday' && slot === 'Dinner') {
+            unitPrice = menu.sundayMenu?.price || 120;
+        } else {
+            unitPrice = menu.thalis?.regular?.price || menu.weekdayMenu?.fixedPrice || 99;
+        }
+        selectedMenuItem = refs.regularItem || refs.dailyItem;
+        if (menu.thalis?.regular && menu.thalis.regular.isAvailable === false) {
+            return next(new AppError('Regular Thali is currently not available', 400));
+        }
     }
 
-    if (menu.dayOfWeek === 'Sunday' && slot === 'Lunch') {
-        selectedMenuItem = refs.dailyItem;
-    } else if (menu.dayOfWeek === 'Sunday') {
-        selectedMenuItem = refs.sundayItem || refs.dailyItem; // Fallback
-    } else {
-        selectedMenuItem = refs.dailyItem;
-    }
+    // Extra Roti server calculation
+    const extraRotiCount = Math.max(0, Number(req.body.extraRotiCount || 0));
+    const extraRotiUnitPrice = menu.weekdayMenu?.extraRotiPrice || 10;
+    const isSundayDinner = menu.dayOfWeek === 'Sunday' && slot === 'Dinner';
+    const extraRotiTotal = (!isSundayDinner && extraRotiCount > 0) ? (extraRotiCount * extraRotiUnitPrice) : 0;
+
+    // Server-validated itemsPrice:
+    const itemsPrice = (unitPrice * Number(quantity)) + extraRotiTotal;
 
     // Delivery charge logic:
     // Lunch after 1:00 PM (13:00) -> 30 rupees
@@ -568,12 +739,20 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
             label: 'Home',
             locationLink: locationLink || ''
         },
-        items: [{
-            menuItemId: selectedMenuItem._id,
-            itemName: selectedMenuItem.name,
-            quantity: quantity,
-            itemPrice: subtotal / quantity, // Approximate per unit if multiple plates
-        }],
+        items: [
+            {
+                menuItemId: selectedMenuItem._id,
+                itemName: selectedMenuItem.name,
+                quantity: quantity,
+                itemPrice: unitPrice,
+            },
+            ...(extraRotiCount > 0 && !isSundayDinner ? [{
+                menuItemId: selectedMenuItem._id,
+                itemName: `Extra Roti (${extraRotiCount})`,
+                quantity: extraRotiCount,
+                itemPrice: extraRotiUnitPrice
+            }] : [])
+        ],
         totalAmount: subtotal + deliveryCharge,
         deliveryCharge: deliveryCharge,
         finalPrice: Math.round(finalPrice), // Schema requires this
@@ -584,13 +763,17 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
         status: req.body.paymentMethod === 'online' ? 'Confirmed' : 'Pending',
         assignedTo, // ✅ Auto-assign delivery boy
         metadata: {
+            thaliType: thaliType,
+            thaliName: thaliName,
+            thaliUnitPrice: unitPrice,
+            extraRotiCount: extraRotiCount,
             dailyMenuDate: todayStr,
             isHomemade: true,
             customerName: customerName,
             customerPhone: mobileNumber,
             customerEmail: req.user?.email || req.body.customerEmail || req.body.email || '',
             mealType: slot,
-            orderedItems: req.body.items ? req.body.items.join(', ') : '', // Store detailed items string
+            orderedItems: req.body.items ? (Array.isArray(req.body.items) ? req.body.items.join(', ') : req.body.items) : '', // Store detailed items string
             customAddress: customAddress,
             area: area,
             deliveryCharge: deliveryCharge,
@@ -727,9 +910,11 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
         success: true,
         data: {
             orderId: order._id,
+            thaliType: thaliType,
+            thaliName: thaliName,
             mealType: slot,
             plates: quantity,
-            deliveryTime: slot === 'Lunch' ? '12:30–2:00 PM' : '8:00–9:00 PM',
+            deliveryTime: slot === 'Lunch' ? '11:30 AM–2:00 PM' : '7:30–10:00 PM',
             paymentMode: isOnline ? 'Online (UPI / Razorpay)' : 'COD (Cash on Delivery)',
             paymentStatus: isOnline ? 'Paid' : 'Pending',
             deliveryCharge: deliveryCharge,
