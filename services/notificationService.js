@@ -350,8 +350,8 @@ exports.notifyCustomerOrderUpdate = async (order, status) => {
  */
 exports.notifyAdminNewOrder = async (order) => {
   try {
-    // Get all admin users
-    const admins = await User.find({ role: 'admin' }).select('_id email name');
+    // Get all admin & storeOwner users
+    const admins = await User.find({ role: { $in: ['admin', 'superAdmin', 'storeOwner'] } }).select('_id email name');
 
     // Create notifications for all admins
     const notificationPromises = admins.map(admin =>
@@ -411,8 +411,8 @@ exports.notifyAdminNewOrder = async (order) => {
  */
 exports.notifyAdminDeliveryAssignment = async (order) => {
   try {
-    // Get all admin users
-    const admins = await User.find({ role: 'admin' }).select('_id email name');
+    // Get all admin & storeOwner users
+    const admins = await User.find({ role: { $in: ['admin', 'superAdmin', 'storeOwner'] } }).select('_id email name');
 
     // Populate order with customer and store details
     const orderPopulated = await Order.findById(order._id || order)

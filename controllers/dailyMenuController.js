@@ -7,6 +7,7 @@ const catchAsync = require('../utils/asyncHandler');
 const emailService = require('../utils/emailService');
 const notificationService = require('../services/notificationService');
 const User = require('../models/user');
+const firebase = require('../utils/firebase');
 const { normalizeLegacyOrder, normalizeNewOrder, mapStatusToOriginal } = require('../utils/orderNormalizer');
 
 // Helper to get current Indian time
@@ -945,13 +946,45 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
             }
 
             // 2. NOTIFY ADMIN & STORE OWNER
+            const payText = isOnline ? 'Paid (UPI Online)' : 'COD';
+            const adminTitle = `🔔 New Tommalu Order (${payText})`;
+            const adminBody = `Order #${orderNumber} • ₹${Math.round(finalPrice)} [${payText}] • ${customerName} (${area})`;
+
+            // Create in-app Notification in DB so it shows in Admin Bell Icon list
+            try {
+                const adminUsers = await User.find({ 
+                    role: { $in: ['admin', 'superAdmin', 'storeOwner'] } 
+                }).select('_id');
+
+                if (adminUsers.length > 0) {
+                    const adminNotifPromises = adminUsers.map(adminUser => 
+                        notificationService.createNotification({
+                            userId: adminUser._id,
+                            title: adminTitle,
+                            message: adminBody,
+                            type: 'order_created',
+                            relatedId: order._id,
+                            relatedModel: 'Order',
+                            metadata: {
+                                orderId: order._id,
+                                finalPrice: Math.round(finalPrice),
+                                mealType: slot,
+                                area: area,
+                                customerName: customerName,
+                                url: '/admin/orders'
+                            }
+                        }).catch(err => console.warn('Admin DB notification warning:', err.message))
+                    );
+                    await Promise.allSettled(adminNotifPromises);
+                }
+            } catch (adminDbErr) {
+                console.warn('Admin DB notification creation warning:', adminDbErr.message);
+            }
+
+            // Realtime DB & FCM Push to Admin
             firebase.emitToAdmin('NEW_ORDER', orderPayload);
             firebase.emitToAdmin('new_order', orderPayload);
 
-            const payText = isOnline ? 'Paid (UPI Online)' : 'COD';
-            const adminTitle = `🔔 New Tommalu Order (${payText})`;
-            const adminBody = `Order #${orderNumber} • ₹${finalPrice} [${payText}] • ${customerName} (${area})`;
-            
             await firebase.sendAdminPushNotification(adminTitle, adminBody, {
                 orderId: order._id.toString(),
                 type: 'new_order',

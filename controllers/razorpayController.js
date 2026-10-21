@@ -212,6 +212,26 @@ const razorpayController = {
             await order.save();
             updatedOrder = order;
             paymentDoc = payment;
+
+            // Trigger notifications for online confirmed order
+            try {
+              const notificationService = require('../services/notificationService');
+              const firebase = require('../utils/firebase');
+              notificationService.notifyAdminNewOrder(order).catch(e => console.warn('Notify admin error:', e.message));
+
+              const orderNumber = order._id.toString().slice(-6).toUpperCase();
+              firebase.sendAdminPushNotification(
+                '💳 Online Payment Confirmed!',
+                `Order #${orderNumber} of ₹${Math.round(finalAmount)} was successfully paid online via UPI/Razorpay.`,
+                {
+                  orderId: order._id.toString(),
+                  type: 'payment_success',
+                  url: '/admin/orders'
+                }
+              ).catch(e => console.warn('Admin payment push error:', e.message));
+            } catch (notifErr) {
+              console.warn('Post-payment notification warning:', notifErr.message);
+            }
           }
         } catch (dbErr) {
           console.error('Error updating order status in DB after verification:', dbErr);

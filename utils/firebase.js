@@ -208,12 +208,18 @@ exports.sendAdminPushNotification = async (title, body, dataPayload = {}) => {
       return;
     }
 
+    // Convert all payload values to strings for FCM
+    const stringifiedData = {};
+    Object.keys(dataPayload || {}).forEach(k => {
+      stringifiedData[k] = String(dataPayload[k] ?? '');
+    });
+
     const message = {
       notification: {
         title: title,
         body: body,
       },
-      data: dataPayload,
+      data: stringifiedData,
       tokens: tokens,
     };
 
