@@ -116,25 +116,29 @@ exports.updateFCMToken = asyncHandler(async (req, res, next) => {
   }
 
   const User = require('../models/user');
-  const user = await User.findById(userId);
+  const user = await User.findByIdAndUpdate(
+    userId,
+    {
+      $addToSet: { fcmTokens: fcmToken },
+      $set: { fcmToken: fcmToken }
+    },
+    { new: true }
+  );
+
   if (!user) {
     return next(new AppError('User not found', 404));
   }
 
-  user.fcmToken = fcmToken;
-  if (!user.fcmTokens) user.fcmTokens = [];
-  if (!user.fcmTokens.includes(fcmToken)) {
-    user.fcmTokens.push(fcmToken);
-    if (user.fcmTokens.length > 5) {
-      user.fcmTokens = user.fcmTokens.slice(-5);
-    }
+  if (user.fcmTokens && user.fcmTokens.length > 5) {
+    await User.findByIdAndUpdate(userId, {
+      $set: { fcmTokens: user.fcmTokens.slice(-5) }
+    });
   }
-  await user.save({ validateBeforeSave: false });
 
   res.status(200).json({
     success: true,
     message: 'FCM token updated successfully',
-    data: { _id: user._id, fcmToken: user.fcmToken, fcmTokensCount: user.fcmTokens.length }
+    data: { _id: user._id, fcmToken: user.fcmToken, fcmTokensCount: user.fcmTokens?.length || 1 }
   });
 });
 
