@@ -140,6 +140,7 @@ router.delete('/:id', notificationController.deleteNotification);
  *         description: FCM token updated
  */
 router.post('/fcm-token', notificationController.updateFCMToken);
+router.post('/test-push', notificationController.testPushNotification);
 
 module.exports = router;
 

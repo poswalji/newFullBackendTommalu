@@ -3,7 +3,7 @@ const Notification = require('../models/notificationSchema');
 const User = require('../models/user');
 const Store = require('../models/store');
 const Order = require('../models/orderSchema');
-const { writeNotification, emitToUser, getAdmin } = require('../utils/firebase');
+const { writeNotification, emitToUser, emitToAdmin, getAdmin, sendUserPushNotification, sendAdminPushNotification } = require('../utils/firebase');
 const { info } = require('../utils/logger');
 const emailService = require('../utils/emailService');
 
@@ -32,7 +32,7 @@ exports.createNotification = async ({
     });
 
     // Populate notification for response
-    await notification.populate('userId', 'name email role fcmTokens');
+    await notification.populate('userId', 'name email role fcmTokens fcmToken');
 
     // Emit real-time notification via Firebase Realtime Database
     try {
@@ -52,39 +52,16 @@ exports.createNotification = async ({
 
     // ✅ FCM Push Notification
     try {
-      if (notification.userId && notification.userId.fcmTokens && notification.userId.fcmTokens.length > 0) {
-        const admin = getAdmin();
-        const payload = {
-          notification: {
-            title: notification.title,
-            body: notification.message,
-          },
-          data: {
-            type: notification.type,
-            relatedId: notification.relatedId ? notification.relatedId.toString() : '',
-            url: `/customer/orders` // Can be dynamic based on type
-          },
-          tokens: notification.userId.fcmTokens
-        };
-
-        const response = await admin.messaging().sendEachForMulticast(payload);
-        
-        // Remove invalid tokens if any
-        if (response.failureCount > 0) {
-          const failedTokens = [];
-          response.responses.forEach((resp, idx) => {
-            if (!resp.success) {
-              failedTokens.push(notification.userId.fcmTokens[idx]);
-            }
-          });
-          
-          if (failedTokens.length > 0) {
-             await User.findByIdAndUpdate(userId, {
-               $pullAll: { fcmTokens: failedTokens }
-             });
-          }
+      await sendUserPushNotification(
+        userId,
+        notification.title,
+        notification.message,
+        {
+          type: notification.type || 'general',
+          relatedId: notification.relatedId ? notification.relatedId.toString() : '',
+          url: `/customer/orders`
         }
-      }
+      );
     } catch (fcmError) {
       console.warn('FCM Push Notification failed:', fcmError.message);
     }
@@ -206,7 +183,7 @@ exports.notifyStoreOwnerNewOrder = async (order) => {
       console.error('Error sending email to store owner:', emailError);
     }
 
-    // Emit specific event for store owners via Firebase
+    // Emit specific event for store owners via Firebase & FCM Push
     try {
       emitToUser(storeOwnerIdString, 'new_order', {
         orderId: order._id?.toString() || order._id,
@@ -215,6 +192,17 @@ exports.notifyStoreOwnerNewOrder = async (order) => {
         status: order.status,
         createdAt: order.createdAt ? order.createdAt.toISOString() : new Date().toISOString()
       });
+
+      sendUserPushNotification(
+        storeOwnerIdString,
+        '🔔 New Order Received!',
+        `You have received a new order #${order._id.toString().slice(-6).toUpperCase()} for ₹${order.finalPrice}`,
+        {
+          orderId: order._id?.toString() || order._id,
+          type: 'new_order',
+          url: '/store/orders'
+        }
+      ).catch(err => console.warn('Error sending FCM push to store owner:', err.message));
     } catch (firebaseError) {
       console.warn('Firebase emit failed for store owner:', firebaseError.message);
     }
@@ -385,9 +373,8 @@ exports.notifyAdminNewOrder = async (order) => {
 
     await Promise.all(notificationPromises);
 
-    // Emit to admin role via Firebase
+    // Emit to admin role via Firebase & FCM Push
     try {
-      const { emitToAdmin } = require('../utils/firebase');
       const adminOrderPayload = {
         orderId: order._id?.toString() || order._id,
         orderNumber: order._id?.toString().slice(-6).toUpperCase(),
@@ -401,6 +388,16 @@ exports.notifyAdminNewOrder = async (order) => {
       };
       emitToAdmin('new_order', adminOrderPayload);
       emitToAdmin('NEW_ORDER', adminOrderPayload);
+
+      sendAdminPushNotification(
+        '🔔 New Order Placed!',
+        `Order #${adminOrderPayload.orderNumber} placed for ₹${order.finalPrice}`,
+        {
+          orderId: adminOrderPayload.orderId,
+          type: 'new_order',
+          url: '/admin/orders'
+        }
+      ).catch(err => console.warn('Error sending FCM push to admin:', err.message));
     } catch (firebaseError) {
       console.warn('Firebase emit failed for admin:', firebaseError.message);
     }
@@ -470,6 +467,21 @@ exports.notifyAdminDeliveryAssignment = async (order) => {
       });
     } catch (firebaseError) {
       console.warn('Firebase emit failed for delivery assignment:', firebaseError.message);
+    }
+
+    // Send push notification to admins
+    try {
+      sendAdminPushNotification(
+        '🚚 New Delivery Assignment',
+        `Order #${orderNumber} is ready for delivery. Customer: ${customerName}`,
+        {
+          orderId: orderPopulated._id?.toString() || orderPopulated._id,
+          type: 'delivery_assigned',
+          url: '/admin/delivery'
+        }
+      ).catch(err => console.warn('Error sending FCM push for delivery:', err.message));
+    } catch (pushErr) {
+      console.warn('Admin delivery push error:', pushErr.message);
     }
 
     // Send email notifications to all admins

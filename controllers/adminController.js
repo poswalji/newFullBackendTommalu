@@ -79,6 +79,10 @@ exports.listUsers = asyncHandler(async (req, res) => {
       phone: item.phone,
       status: item.status || 'active',
       adminRole: item.adminRole,
+      tokens: item.tokens || 0,
+      emailVerified: item.emailVerified || false,
+      addresses: item.addresses || [],
+      referralCode: item.referralCode || '',
       createdAt: item.createdAt
     })), 
     total,
@@ -87,6 +91,95 @@ exports.listUsers = asyncHandler(async (req, res) => {
       limit: limitNum,
       totalPages: Math.ceil(total / limitNum)
     } 
+  });
+});
+
+// POST /api/admin/users (Create a new user directly)
+exports.createUser = asyncHandler(async (req, res, next) => {
+  const { name, email, phone, password, role = 'customer', tokens = 200, status = 'active' } = req.body;
+  if (!name || !email || !password) {
+    return next(new AppError('Name, email, and password are required', 400));
+  }
+
+  const sanitizedEmail = email.toLowerCase().trim();
+  const existingUser = await User.findOne({ email: sanitizedEmail });
+  if (existingUser) {
+    return next(new AppError('A user with this email already exists', 400));
+  }
+
+  const validRole = validateEnum(role, ['customer', 'admin', 'storeOwner', 'delivery']) || 'customer';
+  const validStatus = validateEnum(status, ['active', 'suspended']) || 'active';
+
+  const user = await User.create({
+    name: name.trim(),
+    email: sanitizedEmail,
+    phone: phone ? phone.trim() : undefined,
+    password: password,
+    role: validRole,
+    status: validStatus,
+    tokens: Number(tokens) || 0,
+    emailVerified: true
+  });
+
+  res.status(201).json({
+    success: true,
+    data: {
+      id: user._id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      phone: user.phone,
+      status: user.status,
+      tokens: user.tokens,
+      emailVerified: user.emailVerified,
+      referralCode: user.referralCode,
+      createdAt: user.createdAt
+    },
+    message: 'User created successfully'
+  });
+});
+
+// PATCH /api/admin/users/:id (Update user profile/role/tokens/status)
+exports.updateUser = asyncHandler(async (req, res, next) => {
+  const userId = req.params.id;
+  if (!isValidObjectId(userId)) {
+    return next(new AppError('Invalid user ID', 400));
+  }
+
+  const { name, phone, role, status, tokens, addresses } = req.body;
+  const updateData = {};
+  if (name !== undefined) updateData.name = sanitizeString(name, 100);
+  if (phone !== undefined) updateData.phone = sanitizeString(phone, 20);
+  if (role !== undefined) {
+    const validRole = validateEnum(role, ['customer', 'admin', 'storeOwner', 'delivery']);
+    if (validRole) updateData.role = validRole;
+  }
+  if (status !== undefined) {
+    const validStatus = validateEnum(status, ['active', 'suspended']);
+    if (validStatus) updateData.status = validStatus;
+  }
+  if (tokens !== undefined) updateData.tokens = Number(tokens);
+  if (addresses && Array.isArray(addresses)) updateData.addresses = addresses;
+
+  const user = await User.findByIdAndUpdate(userId, updateData, { new: true });
+  if (!user) return next(new AppError('User not found', 404));
+
+  res.json({
+    success: true,
+    data: {
+      id: user._id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      phone: user.phone,
+      status: user.status,
+      tokens: user.tokens,
+      addresses: user.addresses,
+      emailVerified: user.emailVerified,
+      referralCode: user.referralCode,
+      createdAt: user.createdAt
+    },
+    message: 'User updated successfully'
   });
 });
 
@@ -167,32 +260,62 @@ exports.resetPassword = asyncHandler(async (req, res, next) => {
 // GET /api/admin/users/:id/history/orders
 exports.getUserOrders = asyncHandler(async (req, res, next) => {
   const { page = 1, limit = 20 } = req.query;
-  const skip = (Number(page) - 1) * Number(limit);
-  const filter = { userId: req.params.id };
-  const [items, total] = await Promise.all([
-    Order.find(filter)
+  const { page: pageNum, limit: limitNum, skip } = sanitizePagination(page, limit, 100);
+  
+  if (!isValidObjectId(req.params.id)) {
+    return next(new AppError('Invalid user ID', 400));
+  }
+
+  const user = await User.findById(req.params.id);
+  if (!user) return next(new AppError('User not found', 404));
+
+  // Build filter to capture both user ID and phone/email matching
+  const conditions = [{ userId: user._id }];
+  if (user.phone) {
+    conditions.push({ mobileNumber: user.phone });
+  }
+  if (user.email) {
+    conditions.push({ email: user.email });
+  }
+
+  const [homemadeOrders, storeOrders] = await Promise.all([
+    HomemadeFoodOrder.find({ $or: conditions })
+      .populate('foodItem', 'foodName images price')
+      .sort({ createdAt: -1 })
+      .limit(limitNum),
+    Order.find({ userId: user._id })
       .populate('storeId', 'storeName')
       .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(Number(limit)),
-    Order.countDocuments(filter)
+      .limit(limitNum)
   ]);
+
+  const allOrders = [...homemadeOrders, ...storeOrders]
+    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+    .slice(0, limitNum);
+
+  const total = homemadeOrders.length + storeOrders.length;
+
   res.json({ 
     success: true, 
-    data: items, 
+    data: allOrders, 
     total, 
     pagination: {
       page: pageNum, 
       limit: limitNum,
-      totalPages: Math.ceil(total / limitNum)
+      totalPages: Math.ceil(total / limitNum) || 1
     }
   });
 });
 
 // GET /api/admin/users/:id/history/transactions
-exports.getUserTransactions = asyncHandler(async (req, res) => {
+exports.getUserTransactions = asyncHandler(async (req, res, next) => {
   const { page = 1, limit = 20 } = req.query;
-  const skip = (Number(page) - 1) * Number(limit);
+  const { page: pageNum, limit: limitNum, skip } = sanitizePagination(page, limit, 100);
+  
+  if (!isValidObjectId(req.params.id)) {
+    return next(new AppError('Invalid user ID', 400));
+  }
+
   const filter = { userId: req.params.id };
   const [items, total] = await Promise.all([
     Payment.find(filter)
@@ -200,7 +323,7 @@ exports.getUserTransactions = asyncHandler(async (req, res) => {
       .populate('storeId', 'storeName')
       .sort({ createdAt: -1 })
       .skip(skip)
-      .limit(Number(limit)),
+      .limit(limitNum),
     Payment.countDocuments(filter)
   ]);
   res.json({ 
@@ -210,7 +333,7 @@ exports.getUserTransactions = asyncHandler(async (req, res) => {
     pagination: {
       page: pageNum, 
       limit: limitNum,
-      totalPages: Math.ceil(total / limitNum)
+      totalPages: Math.ceil(total / limitNum) || 1
     }
   });
 });

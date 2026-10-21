@@ -179,12 +179,34 @@ exports.getPromotionById = asyncHandler(async (req, res, next) => {
 // ✅ Admin: Update promotion
 exports.updatePromotion = asyncHandler(async (req, res, next) => {
   const { id } = req.params;
-  const updates = req.body;
+  const updates = { ...req.body };
   
-  // Don't allow updating code, usedCount
-  delete updates.code;
+  // Don't allow modifying audit & tracking fields
   delete updates.usedCount;
   delete updates.usedBy;
+  delete updates.createdBy;
+  
+  // Validate and handle code update if provided
+  if (updates.code) {
+    updates.code = updates.code.toUpperCase().replace(/\s+/g, '');
+    const duplicate = await Promotion.findOne({
+      _id: { $ne: id },
+      code: updates.code
+    });
+    if (duplicate) {
+      return next(new AppError('Another coupon with this code already exists', 400));
+    }
+  }
+
+  // Handle maxUses: null or empty string means unlimited
+  if (updates.maxUses === '' || updates.maxUses === undefined || updates.maxUses === 0) {
+    updates.maxUses = null;
+  }
+
+  // If fixed discount or non-percentage, clear maxDiscount cap
+  if (updates.type && updates.type !== 'percentage') {
+    updates.maxDiscount = null;
+  }
   
   const promotion = await Promotion.findByIdAndUpdate(
     id,

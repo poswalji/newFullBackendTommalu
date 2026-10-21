@@ -116,16 +116,70 @@ exports.updateFCMToken = asyncHandler(async (req, res, next) => {
   }
 
   const User = require('../models/user');
-  const user = await User.findByIdAndUpdate(
-    userId,
-    { fcmToken },
-    { new: true }
-  ).select('_id fcmToken');
+  const user = await User.findById(userId);
+  if (!user) {
+    return next(new AppError('User not found', 404));
+  }
+
+  user.fcmToken = fcmToken;
+  if (!user.fcmTokens) user.fcmTokens = [];
+  if (!user.fcmTokens.includes(fcmToken)) {
+    user.fcmTokens.push(fcmToken);
+    if (user.fcmTokens.length > 5) {
+      user.fcmTokens = user.fcmTokens.slice(-5);
+    }
+  }
+  await user.save({ validateBeforeSave: false });
 
   res.status(200).json({
     success: true,
-    message: 'FCM token updated',
-    data: user
+    message: 'FCM token updated successfully',
+    data: { _id: user._id, fcmToken: user.fcmToken, fcmTokensCount: user.fcmTokens.length }
   });
 });
+
+// ✅ Test Push Notification (for currently logged in user / admin)
+exports.testPushNotification = asyncHandler(async (req, res, next) => {
+  const userId = req.user._id;
+  const User = require('../models/user');
+  const { sendUserPushNotification } = require('../utils/firebase');
+
+  const user = await User.findById(userId);
+  if (!user) {
+    return next(new AppError('User not found', 404));
+  }
+
+  const allTokens = [
+    ...(Array.isArray(user.fcmTokens) ? user.fcmTokens : []),
+    ...(user.fcmToken ? [user.fcmToken] : [])
+  ].filter(Boolean);
+
+  const uniqueTokens = [...new Set(allTokens)];
+
+  if (uniqueTokens.length === 0) {
+    return res.status(400).json({
+      success: false,
+      message: 'No FCM push tokens found for this account. Please allow notification permission in your browser first.',
+      tokensCount: 0
+    });
+  }
+
+  await sendUserPushNotification(
+    user._id,
+    '🔔 Test Push Notification - Tommalu',
+    'Great news! Firebase Push Notifications are connected and working properly.',
+    {
+      type: 'test_notification',
+      url: '/admin/orders',
+      timestamp: String(Date.now())
+    }
+  );
+
+  res.status(200).json({
+    success: true,
+    message: `Test push notification sent to ${uniqueTokens.length} registered device(s)!`,
+    tokensCount: uniqueTokens.length
+  });
+});
+
 

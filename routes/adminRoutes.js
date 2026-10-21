@@ -40,6 +40,8 @@ router.use(protect, requireAdmin);
  *         description: Users list
  */
 router.get('/users', restrictAdminTo('superAdmin', 'supportAdmin'), adminController.listUsers);
+router.post('/users', restrictAdminTo('superAdmin'), adminController.createUser);
+router.patch('/users/:id', restrictAdminTo('superAdmin'), adminController.updateUser);
 /**
  * @openapi
  * /api/admin/users/{id}/suspend:

@@ -1422,9 +1422,9 @@ exports.updateDeliveryOrderStatus = asyncHandler(async (req, res, next) => {
     const deliveryBoyId = req.deliveryBoy.id;
     const orderId = req.params.orderId;
 
-    const order = await Order.findOne({ _id: orderId, assignedTo: deliveryBoyId });
+    const order = await Order.findById(orderId);
     if (!order) {
-        return next(new AppError('Order not found or not assigned to you', 404));
+        return next(new AppError('Order not found', 404));
     }
 
     const { status } = req.body;
@@ -1433,6 +1433,7 @@ exports.updateDeliveryOrderStatus = asyncHandler(async (req, res, next) => {
     }
 
     order.status = status;
+    order.assignedTo = deliveryBoyId;
     
     if (status === 'Delivered') {
         order.deliveredTime = new Date();

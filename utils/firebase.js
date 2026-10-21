@@ -184,7 +184,10 @@ exports.sendAdminPushNotification = async (title, body, dataPayload = {}) => {
     // Assuming roles admin/superAdmin/supportAdmin
     const admins = await User.find({ 
       role: { $in: ['admin', 'superAdmin', 'supportAdmin'] },
-      fcmTokens: { $exists: true, $not: { $size: 0 } }
+      $or: [
+        { fcmTokens: { $exists: true, $not: { $size: 0 } } },
+        { fcmToken: { $exists: true, $ne: null } }
+      ]
     });
 
     let tokens = [];
@@ -192,10 +195,13 @@ exports.sendAdminPushNotification = async (title, body, dataPayload = {}) => {
       if (adminDoc.fcmTokens && Array.isArray(adminDoc.fcmTokens)) {
         tokens.push(...adminDoc.fcmTokens);
       }
+      if (adminDoc.fcmToken && typeof adminDoc.fcmToken === 'string') {
+        tokens.push(adminDoc.fcmToken);
+      }
     });
 
     // Remove duplicates
-    tokens = [...new Set(tokens)];
+    tokens = [...new Set(tokens.filter(Boolean))];
 
     if (tokens.length === 0) {
       console.log('No admin FCM tokens found. Skipping push notification.');
@@ -252,11 +258,16 @@ exports.sendUserPushNotification = async (userId, title, body, dataPayload = {})
       userDoc = await User.findById(userIdStr);
     }
 
-    if (!userDoc || !userDoc.fcmTokens || userDoc.fcmTokens.length === 0) {
+    if (!userDoc) {
       return;
     }
 
-    let tokens = [...new Set(userDoc.fcmTokens.filter(Boolean))];
+    const userTokens = [
+      ...(Array.isArray(userDoc.fcmTokens) ? userDoc.fcmTokens : []),
+      ...(userDoc.fcmToken && typeof userDoc.fcmToken === 'string' ? [userDoc.fcmToken] : [])
+    ].filter(Boolean);
+
+    let tokens = [...new Set(userTokens)];
     if (tokens.length === 0) return;
 
     // Convert all payload values to strings for FCM

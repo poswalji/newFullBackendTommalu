@@ -1280,6 +1280,10 @@ exports.updateOrderStatus = catchAsync(async (req, res, next) => {
     // Update Logic (map normalized status back to schema-specific enum)
     order.status = mapStatusToOriginal(status, source);
 
+    if (req.body.assignedTo !== undefined) {
+        order.assignedTo = req.body.assignedTo ? req.body.assignedTo : null;
+    }
+
     if (source === 'new') {
         if (adminNotes) {
             if (!order.metadata) order.metadata = {};
