@@ -866,17 +866,18 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
         console.error("Error in customer order confirmation email block:", custEmailErr.message);
     }
 
-    // Trigger Admin RTDB & FCM Notifications asynchronously
+    // Trigger Customer, Admin & Store Owner RTDB & FCM Notifications asynchronously
     // DO NOT await these so we don't block order creation
     setTimeout(async () => {
         try {
             const firebase = require('../utils/firebase');
+            const notificationService = require('../services/notificationService');
             
-            // 1. RTDB Event for live dashboard update
             const isOnline = req.body.paymentMethod === 'online';
+            const orderNumber = order._id.toString().slice(-6).toUpperCase();
             const orderPayload = {
-                orderId: order._id,
-                orderNumber: order._id.toString().slice(-6).toUpperCase(),
+                orderId: order._id.toString(),
+                orderNumber: orderNumber,
                 customerName: customerName,
                 area: area,
                 amount: finalPrice,
@@ -888,20 +889,76 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
                 isPaid: isOnline,
                 timestamp: new Date().toISOString()
             };
+
+            // 1. NOTIFY CUSTOMER (both in-app bell notification and FCM Web Push)
+            let customerUserId = order.userId?._id?.toString() || order.userId?.toString() || (req.user ? req.user._id?.toString() : null);
+            if (!customerUserId && (mobileNumber || customerEmail)) {
+                try {
+                    const User = require('../models/user');
+                    const existingUser = await User.findOne({
+                        $or: [
+                            ...(mobileNumber ? [{ phone: mobileNumber }] : []),
+                            ...(customerEmail ? [{ email: customerEmail }] : [])
+                        ]
+                    }).select('_id');
+                    if (existingUser) customerUserId = existingUser._id.toString();
+                } catch (findErr) {
+                    // safe fallback
+                }
+            }
+
+            if (customerUserId) {
+                // In-App Notification in DB
+                notificationService.createNotification({
+                    userId: customerUserId,
+                    title: '🎉 Order Placed Successfully!',
+                    message: `Your order #${orderNumber} for ₹${Math.round(finalPrice)} has been placed successfully!`,
+                    type: 'order_created',
+                    relatedId: order._id,
+                    relatedModel: 'Order',
+                    metadata: {
+                        orderId: order._id,
+                        finalPrice: Math.round(finalPrice),
+                        mealType: slot,
+                        area: area
+                    }
+                }).catch(err => console.warn('Customer DB notification error:', err.message));
+
+                // Realtime DB event to customer
+                firebase.emitToUser(customerUserId, 'order_created', {
+                    ...orderPayload,
+                    title: '🎉 Order Placed Successfully!',
+                    message: `Your order #${orderNumber} for ₹${Math.round(finalPrice)} has been placed successfully!`
+                });
+
+                // FCM Web Push to customer device
+                firebase.sendUserPushNotification(
+                    customerUserId,
+                    '🎉 Order Placed Successfully!',
+                    `Your order #${orderNumber} (${selectedMenuItem.name}) for ₹${Math.round(finalPrice)} is confirmed!`,
+                    {
+                        orderId: order._id.toString(),
+                        type: 'order_created',
+                        url: '/customer/orders'
+                    }
+                ).catch(err => console.warn('Customer FCM push error:', err.message));
+            }
+
+            // 2. NOTIFY ADMIN & STORE OWNER
             firebase.emitToAdmin('NEW_ORDER', orderPayload);
             firebase.emitToAdmin('new_order', orderPayload);
 
-            // 2. FCM Push Notification (Phase 4)
             const payText = isOnline ? 'Paid (UPI Online)' : 'COD';
-            const title = `🔔 New Tommalu Order (${payText})`;
-            const body = `Order #${order._id.toString().slice(-6).toUpperCase()} • ₹${finalPrice} [${payText}] • ${area}`;
-            await firebase.sendAdminPushNotification(title, body, {
+            const adminTitle = `🔔 New Tommalu Order (${payText})`;
+            const adminBody = `Order #${orderNumber} • ₹${finalPrice} [${payText}] • ${customerName} (${area})`;
+            
+            await firebase.sendAdminPushNotification(adminTitle, adminBody, {
                 orderId: order._id.toString(),
                 type: 'new_order',
-                url: `/admin/orders/${order._id}`
+                url: `/admin/orders`
             });
         } catch (err) {
-            console.error("Failed to trigger admin RTDB/FCM notifications:", err);
+            console.error("Failed to trigger RTDB/FCM notifications:", err);
         }
     }, 0);
 

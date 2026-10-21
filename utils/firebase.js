@@ -181,9 +181,9 @@ exports.sendAdminPushNotification = async (title, body, dataPayload = {}) => {
     const adminInst = exports.getAdmin();
     // 1. Fetch all admins from MongoDB who have FCM tokens
     const User = require('../models/user');
-    // Assuming roles admin/superAdmin/supportAdmin
+    // Include admin, superAdmin, supportAdmin, and storeOwner roles
     const admins = await User.find({ 
-      role: { $in: ['admin', 'superAdmin', 'supportAdmin'] },
+      role: { $in: ['admin', 'superAdmin', 'supportAdmin', 'storeOwner'] },
       $or: [
         { fcmTokens: { $exists: true, $not: { $size: 0 } } },
         { fcmToken: { $exists: true, $ne: null } }

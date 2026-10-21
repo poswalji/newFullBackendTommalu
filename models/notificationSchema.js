@@ -33,6 +33,8 @@ const notificationSchema = new mongoose.Schema({
       "dispute_resolved",
       "store_approved",
       "store_rejected",
+      "broadcast",
+      "promotion",
       "general"
     ],
     default: "general"

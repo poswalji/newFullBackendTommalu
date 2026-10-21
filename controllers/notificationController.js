@@ -182,4 +182,187 @@ exports.testPushNotification = asyncHandler(async (req, res, next) => {
   });
 });
 
+// ✅ Get Notification & Push Subscriber Stats (for Admin)
+exports.getNotificationStats = asyncHandler(async (req, res, next) => {
+  const User = require('../models/user');
+  const totalUsers = await User.countDocuments();
+  const totalCustomers = await User.countDocuments({ role: 'customer' });
+  const totalStoreOwners = await User.countDocuments({ role: 'storeOwner' });
+  const usersWithPush = await User.countDocuments({
+    $or: [
+      { fcmTokens: { $exists: true, $not: { $size: 0 } } },
+      { fcmToken: { $exists: true, $ne: null } }
+    ]
+  });
+
+  res.status(200).json({
+    success: true,
+    data: {
+      totalUsers,
+      totalCustomers,
+      totalStoreOwners,
+      usersWithPush
+    }
+  });
+});
+
+// ✅ Admin Broadcast Push Notification (Swiggy / Zomato style customer engagement)
+exports.broadcastNotification = asyncHandler(async (req, res, next) => {
+  // Allow admin, superAdmin, or storeOwner
+  if (!['admin', 'superAdmin', 'storeOwner'].includes(req.user.role)) {
+    return next(new AppError('Only administrators or store managers can broadcast notifications', 403));
+  }
+
+  const { title, message, url = '/homemade', targetRole = 'customer' } = req.body;
+
+  if (!title || !message) {
+    return next(new AppError('Notification title and message are required', 400));
+  }
+
+  const User = require('../models/user');
+  const { getAdmin, emitToRole, emitToAll } = require('../utils/firebase');
+
+  // Find target audience for in-app inbox records
+  const filter = {};
+  if (targetRole === 'customer') {
+    filter.role = { $in: ['customer', 'storeOwner'] };
+  } else if (targetRole !== 'all') {
+    filter.role = targetRole;
+  }
+  const users = await User.find(filter).select('_id email name role fcmTokens fcmToken');
+
+  if (users.length === 0) {
+    return res.status(200).json({
+      success: true,
+      message: 'No users found for the selected audience',
+      data: { targetedUsers: 0, pushDelivered: 0 }
+    });
+  }
+
+  // 1. Create In-App Notification records in MongoDB so it shows in user's Bell Icon list!
+  const notificationDocs = users.map(u => ({
+    userId: u._id,
+    title,
+    message,
+    type: 'broadcast',
+    metadata: {
+      url: url || '/homemade',
+      broadcastBy: req.user._id,
+      broadcastByName: req.user.name || 'Tommalu Team'
+    },
+    read: false,
+    createdAt: new Date()
+  }));
+
+  try {
+    await Notification.insertMany(notificationDocs, { ordered: false });
+  } catch (dbErr) {
+    console.warn('Batch notification insert partial warning:', dbErr.message);
+  }
+
+  // 2. Realtime Database Event for Active Browsers (triggers live toast + bell badge)
+  const rtdbPayload = {
+    id: `promo-${Date.now()}`,
+    orderId: `promo-${Date.now()}`,
+    title,
+    message,
+    url: url || '/homemade',
+    type: 'order_created',
+    createdAt: new Date().toISOString()
+  };
+
+  try {
+    emitToAll('new_notification', rtdbPayload);
+    emitToAll('new_order', rtdbPayload);
+  } catch (rtdbErr) {
+    console.warn('Broadcast RTDB emit warning:', rtdbErr.message);
+  }
+
+  // 3. FCM Web Push Notification (Multicast to all subscriber devices)
+  let allTokens = [];
+  users.forEach(u => {
+    if (Array.isArray(u.fcmTokens)) allTokens.push(...u.fcmTokens);
+    if (u.fcmToken) allTokens.push(u.fcmToken);
+  });
+
+  // Always include all active subscribers so promo reaches every allowed device (including current admin/storeOwner)
+  try {
+    const allActiveUsers = await User.find({
+      $or: [
+        { fcmTokens: { $exists: true, $not: { $size: 0 } } },
+        { fcmToken: { $exists: true, $ne: null } }
+      ]
+    }).select('_id email role fcmTokens fcmToken');
+
+    allActiveUsers.forEach(u => {
+      if (Array.isArray(u.fcmTokens)) allTokens.push(...u.fcmTokens);
+      if (u.fcmToken) allTokens.push(u.fcmToken);
+    });
+  } catch (subErr) {
+    console.warn('Active subscriber token collection warning:', subErr.message);
+  }
+
+  allTokens = [...new Set(allTokens.filter(Boolean))];
+
+  let pushSuccessCount = 0;
+  let pushFailureCount = 0;
+
+  if (allTokens.length > 0) {
+    try {
+      const adminInst = getAdmin();
+      const batchSize = 400; // FCM limit is 500 per multicast call
+      for (let i = 0; i < allTokens.length; i += batchSize) {
+        const batchTokens = allTokens.slice(i, i + batchSize);
+        const fcmPayload = {
+          notification: {
+            title,
+            body: message
+          },
+          data: {
+            title,
+            body: message,
+            url: url || '/homemade',
+            type: 'broadcast',
+            timestamp: String(Date.now())
+          },
+          tokens: batchTokens
+        };
+
+        const response = await adminInst.messaging().sendEachForMulticast(fcmPayload);
+        pushSuccessCount += response.successCount;
+        pushFailureCount += response.failureCount;
+
+        // Clean up invalid or expired tokens
+        if (response.failureCount > 0) {
+          const failedTokens = [];
+          response.responses.forEach((resp, idx) => {
+            if (!resp.success) {
+              failedTokens.push(batchTokens[idx]);
+            }
+          });
+          if (failedTokens.length > 0) {
+            await User.updateMany(
+              { fcmTokens: { $in: failedTokens } },
+              { $pullAll: { fcmTokens: failedTokens } }
+            );
+          }
+        }
+      }
+    } catch (fcmErr) {
+      console.error('Broadcast FCM push error:', fcmErr.message);
+    }
+  }
+
+  res.status(200).json({
+    success: true,
+    message: `Push notification dispatched! Sent to ${users.length} user bell inboxes & ${pushSuccessCount} mobile/desktop device(s).`,
+    data: {
+      targetedUsers: users.length,
+      deviceTokensTargeted: allTokens.length,
+      pushDelivered: pushSuccessCount,
+      pushFailed: pushFailureCount
+    }
+  });
+});
+
 

@@ -141,6 +141,8 @@ router.delete('/:id', notificationController.deleteNotification);
  */
 router.post('/fcm-token', notificationController.updateFCMToken);
 router.post('/test-push', notificationController.testPushNotification);
+router.get('/stats', notificationController.getNotificationStats);
+router.post('/broadcast', notificationController.broadcastNotification);
 
 module.exports = router;
 
