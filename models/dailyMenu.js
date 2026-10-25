@@ -78,10 +78,27 @@ const dailyMenuSchema = new mongoose.Schema({
     },
     // Sunday Configuration
     sundayMenu: {
+        // Sunday Lunch: Paratha Special Menu
+        lunchItemName: { type: String, default: 'Sunday Special Paratha Menu' },
+        lunchPrice: { type: Number, default: 99 },
+        parathaTypes: { type: String, default: 'Aloo Paratha, Paneer Paratha, Pyaj Paratha' },
+        lunchAccompaniments: { type: String, default: 'Fresh Dahi, Amul Butter, Hari Chutney, Achar' },
+        lunchImage: { type: String, default: '/thali-enhanced.jpg' },
+        isLunchSlotOpen: { type: Boolean, default: true },
+
+        // Sunday Dinner: Special Feast
         specialItemName: { type: String, default: '' },
         price: { type: Number, default: 0 }, // Admin editable
         isDinnerSlotOpen: { type: Boolean, default: false }, // Admin toggle
-        image: { type: String, default: '' }
+        image: { type: String, default: '' },
+        specialSabzi: { type: String, default: '' },
+        dal: { type: String, default: '' },
+        rice: { type: String, default: '' },
+        rotiPuri: { type: String, default: '' },
+        salad: { type: String, default: '' },
+        dessert: { type: String, default: '' },
+        description: { type: String, default: '' },
+        isConfigured: { type: Boolean, default: false }
     },
     // Stats (Denormalized for quick access, or computed)
     stats: {

@@ -169,37 +169,89 @@ exports.getTodayMenu = catchAsync(async (req, res, next) => {
     }
 
     if (menu.dayOfWeek === 'Sunday') {
-        const specialName = menu.sundayMenu.specialItemName || "Special Surprise";
+        const sm = menu.sundayMenu || {};
 
-        // HYBRID SUNDAY: Standard Lunch, Special Dinner
+        // Sunday Lunch: Paratha Special Menu
+        const lunchName = sm.lunchItemName || "Sunday Special Paratha Menu";
+        const lunchPrice = sm.lunchPrice || 99;
+        const parathaTypes = sm.parathaTypes || "Aloo Paratha, Paneer Paratha, Pyaj Paratha";
+        const lunchAccompaniments = sm.lunchAccompaniments || "Fresh Dahi, Amul Butter, Hari Chutney, Achar";
+        const lunchImage = sm.lunchImage || sm.image || "/thali-enhanced.jpg";
+
+        const lunchIncludes = [
+            parathaTypes ? `Parathas: ${parathaTypes}` : null,
+            lunchAccompaniments ? `Accompaniments: ${lunchAccompaniments}` : null
+        ].filter(Boolean);
+
+        // Sunday Dinner: Special Feast
+        const specialName = sm.specialItemName || sm.specialSabzi || "Sunday Special Feast";
+        const dinnerPrice = sm.price || 149;
+        const dinnerImage = sm.image || "/thali-enhanced.jpg";
+
+        // Build items array from structured fields without any category prefixes
+        const cleanDishName = (val) => {
+            if (!val || typeof val !== 'string') return '';
+            return val
+                .replace(/^(special\s*sabzi|special\s*sabji|sabzi|sabji|roti\s*\/\s*puri|puri\s*\/\s*roti|roti\s*puri|dal|rice|salad|dessert|sweet)\s*:\s*/i, '')
+                .trim();
+        };
+
+        const sundayComponents = [
+            sm.rotiPuri ? cleanDishName(sm.rotiPuri) : null,
+            sm.dal ? cleanDishName(sm.dal) : null,
+            sm.specialSabzi ? cleanDishName(sm.specialSabzi) : null,
+            sm.dessert ? cleanDishName(sm.dessert) : null,
+            sm.rice ? cleanDishName(sm.rice) : null,
+            sm.salad ? cleanDishName(sm.salad) : null
+        ].filter(Boolean);
+
+        const dinnerIncludes = sundayComponents.length > 0 
+            ? sundayComponents 
+            : ["Special Preparation", "Dessert", "Accompaniments"];
+
         responseData.product = {
-            name: "Sunday Menu", // Generic name
-            // Details map to Dinner default as 'product' usually does, but we add inner structure
+            name: "Sunday Special Menu",
             itemName: specialName,
-            price: menu.sundayMenu.price || 120, // Default display, but slots differ
-            description: specialName,
+            price: dinnerPrice,
+            description: sm.description || specialName,
+            image: dinnerImage,
+            specialSabzi: sm.specialSabzi || "",
+            dal: sm.dal || "",
+            rice: sm.rice || "",
+            rotiPuri: sm.rotiPuri || "",
+            salad: sm.salad || "",
+            dessert: sm.dessert || "",
 
-            // Explicit Slot Products
+            // Explicit Slot Products: Lunch = Parathas, Dinner = Special Feast
             lunchProduct: {
-                name: "Standard Homa-made Thali",
-                sabji: menu.weekdayMenu.lunchSabji || 'Sabji',
-                price: menu.weekdayMenu.fixedPrice || 99,
-                includes: menu.weekdayMenu.lunchItems || ['5 Ghee Roti', 'Salad', 'Dal OR Lahsun Chutney', 'Desi Chhach']
+                name: lunchName,
+                itemName: lunchName,
+                price: lunchPrice,
+                parathas: parathaTypes,
+                accompaniments: lunchAccompaniments,
+                image: lunchImage,
+                includes: lunchIncludes.length > 0 ? lunchIncludes : ["Special Parathas", "Fresh Dahi", "Butter & Chutney"]
             },
             dinnerProduct: {
                 name: specialName,
-                price: menu.sundayMenu.price || 120,
-                includes: ["Special Preparation", "Dessert", "Accompaniments"]
+                itemName: specialName,
+                price: dinnerPrice,
+                image: dinnerImage,
+                includes: dinnerIncludes
             }
         };
 
-        // Sunday Dinner Rule
-        if (!menu.sundayMenu.isDinnerSlotOpen) {
+        // Sunday Slots Rule
+        if (!sm.isDinnerSlotOpen) {
             responseData.slots.dinner.isOpen = false;
             responseData.slots.dinner.message = "No Dinner Service Today";
         }
+        if (sm.isLunchSlotOpen === false) {
+            responseData.slots.lunch.isOpen = false;
+            responseData.slots.lunch.message = "No Lunch Service Today";
+        }
         // Include availableRotis for Sunday if configured (using weekdayMenu storage)
-        responseData.product.availableRotis = menu.weekdayMenu.availableRotis || [];
+        responseData.product.availableRotis = menu.weekdayMenu?.availableRotis || [];
     } else {
         const defaultLunch = ['5 Ghee Roti', 'Salad', 'Dal OR Lahsun Chutney', 'Desi Chhach'];
         const defaultDinner = ['5 Ghee Roti', 'Salad', 'Dal OR Lahsun Chutney', 'Desi Chhach'];
@@ -297,6 +349,37 @@ exports.getTodayMenu = catchAsync(async (req, res, next) => {
         }
     };
 
+    if (menu.dayOfWeek === 'Sunday') {
+        // Weekday 3 thalis are disabled on Sunday!
+        if (responseData.thalis?.regular) responseData.thalis.regular.isAvailable = false;
+        if (responseData.thalis?.desiSpecial) responseData.thalis.desiSpecial.isAvailable = false;
+        if (responseData.thalis?.paneerSpecial) responseData.thalis.paneerSpecial.isAvailable = false;
+    }
+
+    responseData.sundayMenu = {
+        // Sunday Lunch (Paratha Special Menu)
+        lunchItemName: menu.sundayMenu?.lunchItemName || 'Sunday Special Paratha Menu',
+        lunchPrice: menu.sundayMenu?.lunchPrice || 99,
+        parathaTypes: menu.sundayMenu?.parathaTypes || 'Aloo Paratha, Paneer Paratha, Pyaj Paratha',
+        lunchAccompaniments: menu.sundayMenu?.lunchAccompaniments || 'Fresh Dahi, Amul Butter, Hari Chutney, Achar',
+        lunchImage: menu.sundayMenu?.lunchImage || '',
+        isLunchSlotOpen: menu.sundayMenu?.isLunchSlotOpen ?? true,
+
+        // Sunday Dinner (Special Feast)
+        specialItemName: menu.sundayMenu?.specialItemName || '',
+        price: menu.sundayMenu?.price || 0,
+        isDinnerSlotOpen: menu.sundayMenu?.isDinnerSlotOpen ?? false,
+        image: menu.sundayMenu?.image || '',
+        specialSabzi: menu.sundayMenu?.specialSabzi || '',
+        dal: menu.sundayMenu?.dal || '',
+        rice: menu.sundayMenu?.rice || '',
+        rotiPuri: menu.sundayMenu?.rotiPuri || '',
+        salad: menu.sundayMenu?.salad || '',
+        dessert: menu.sundayMenu?.dessert || '',
+        description: menu.sundayMenu?.description || '',
+        isConfigured: menu.sundayMenu?.isConfigured || false
+    };
+
     res.status(200).json({
         success: true,
         data: responseData
@@ -311,15 +394,23 @@ exports.updateMenu = catchAsync(async (req, res, next) => {
 
     // Auto-create if not exists (for future dates)
     if (!menu) {
-        // Need to determine day of week for the target date
-        const dateObj = new Date(targetDate);
-        const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-        const dayName = days[dateObj.getDay()];
+        // Accurately determine day of week for targetDate in India local context
+        let dayName = 'Monday';
+        const parts = String(targetDate).split('-');
+        if (parts.length === 3) {
+            const dateObj = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]), 12, 0, 0);
+            const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+            dayName = days[dateObj.getDay()];
+        } else {
+            const dateObj = new Date(targetDate);
+            const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+            dayName = days[dateObj.getDay()];
+        }
 
         let lunchSabji = 'Sabji';
         let dinnerSabji = 'Sabji';
-        let lunchItems = ['5 Ghee Roti', 'Salad', 'Dal OR Lahsun Chutney', 'Desi Chhach'];
-        let dinnerItems = ['5 Ghee Roti', 'Salad', 'Dal OR Lahsun Chutney', 'Desi Chhach'];
+        let lunchItems = ['4 Roti', 'Rice', 'Salad', 'Dal or Lahsun Chutney', 'Chach'];
+        let dinnerItems = ['4 Roti', 'Rice', 'Salad', 'Dal or Lahsun Chutney'];
 
         menu = await DailyMenu.create({
             date: targetDate,
@@ -347,41 +438,87 @@ exports.updateMenu = catchAsync(async (req, res, next) => {
         sundayItemName,
         sundayPrice,
         sundayDinnerOpen,
+        sundayLunchOpen,
+        sundayImage,
+        specialSabzi,
+        dal,
+        rice,
+        rotiPuri,
+        salad,
+        dessert,
+        sundayDescription,
+        description,
+        isSundayConfigured,
         extraRotiPrice,
         isServiceOff
     } = req.body;
 
-    if (menu.dayOfWeek !== 'Sunday') {
-        // Weekday: All fields editable now
-        if (lunchSabji) menu.weekdayMenu.lunchSabji = lunchSabji;
-        if (dinnerSabji) menu.weekdayMenu.dinnerSabji = dinnerSabji;
-        if (weekdayPrice) menu.weekdayMenu.fixedPrice = weekdayPrice;
+    // Weekday Sabji & Accompaniments
+    if (lunchSabji !== undefined) menu.weekdayMenu.lunchSabji = lunchSabji;
+    if (dinnerSabji !== undefined) menu.weekdayMenu.dinnerSabji = dinnerSabji;
+    if (weekdayPrice !== undefined) menu.weekdayMenu.fixedPrice = Number(weekdayPrice);
 
-        if (lunchItems) menu.weekdayMenu.lunchItems = lunchItems;
-        if (dinnerItems) menu.weekdayMenu.dinnerItems = dinnerItems;
-        // Legacy sync
-        if (weekdayItems && !lunchItems) menu.weekdayMenu.fixedItems = weekdayItems;
+    if (lunchItems !== undefined) menu.weekdayMenu.lunchItems = lunchItems;
+    if (dinnerItems !== undefined) menu.weekdayMenu.dinnerItems = dinnerItems;
+    if (weekdayItems && !lunchItems) menu.weekdayMenu.fixedItems = weekdayItems;
 
-        if (extraRotiPrice) menu.weekdayMenu.extraRotiPrice = extraRotiPrice;
-        if (req.body.availableRotis) {
-            menu.weekdayMenu.availableRotis = req.body.availableRotis;
-        }
-    } else {
-        // Sunday: Item, Price, Slots
-        if (sundayItemName) menu.sundayMenu.specialItemName = sundayItemName;
-        if (sundayPrice) menu.sundayMenu.price = sundayPrice;
-        if (sundayDinnerOpen !== undefined) menu.sundayMenu.isDinnerSlotOpen = sundayDinnerOpen;
+    if (extraRotiPrice !== undefined) menu.weekdayMenu.extraRotiPrice = Number(extraRotiPrice);
+    if (req.body.availableRotis) {
+        menu.weekdayMenu.availableRotis = req.body.availableRotis;
+    }
 
-        // HYBRID SUNDAY UPDATES: Allow standard lunch fields on Sunday too
-        if (lunchSabji) menu.weekdayMenu.lunchSabji = lunchSabji;
-        if (weekdayPrice) menu.weekdayMenu.fixedPrice = weekdayPrice;
-        if (lunchItems) menu.weekdayMenu.lunchItems = lunchItems;
-        if (extraRotiPrice) menu.weekdayMenu.extraRotiPrice = extraRotiPrice;
+    // Sunday Configuration (structured special menu fields)
+    if (!menu.sundayMenu) {
+        menu.sundayMenu = {};
+    }
 
-        // Allow updating rotis on Sunday too
-        if (req.body.availableRotis) {
-            menu.weekdayMenu.availableRotis = req.body.availableRotis;
-        }
+    // Sunday Lunch (Paratha Special Menu)
+    if (req.body.lunchItemName !== undefined) menu.sundayMenu.lunchItemName = String(req.body.lunchItemName).trim();
+    if (req.body.sundayLunchItemName !== undefined) menu.sundayMenu.lunchItemName = String(req.body.sundayLunchItemName).trim();
+
+    if (req.body.lunchPrice !== undefined && req.body.lunchPrice !== '') menu.sundayMenu.lunchPrice = Number(req.body.lunchPrice);
+    if (req.body.sundayLunchPrice !== undefined && req.body.sundayLunchPrice !== '') menu.sundayMenu.lunchPrice = Number(req.body.sundayLunchPrice);
+
+    if (req.body.parathaTypes !== undefined) menu.sundayMenu.parathaTypes = String(req.body.parathaTypes).trim();
+    if (req.body.sundayParathaTypes !== undefined) menu.sundayMenu.parathaTypes = String(req.body.sundayParathaTypes).trim();
+    if (req.body.sundayParathas !== undefined) menu.sundayMenu.parathaTypes = String(req.body.sundayParathas).trim();
+
+    if (req.body.lunchAccompaniments !== undefined) menu.sundayMenu.lunchAccompaniments = String(req.body.lunchAccompaniments).trim();
+    if (req.body.sundayLunchAccompaniments !== undefined) menu.sundayMenu.lunchAccompaniments = String(req.body.sundayLunchAccompaniments).trim();
+
+    if (req.body.sundayLunchImage !== undefined) menu.sundayMenu.lunchImage = String(req.body.sundayLunchImage).trim();
+    if (req.body.sundayLunchOpen !== undefined) menu.sundayMenu.isLunchSlotOpen = Boolean(req.body.sundayLunchOpen);
+
+    // Sunday Dinner (Special Feast)
+    if (sundayItemName !== undefined) menu.sundayMenu.specialItemName = String(sundayItemName).trim();
+    if (sundayPrice !== undefined && sundayPrice !== '') menu.sundayMenu.price = Number(sundayPrice);
+    if (sundayDinnerOpen !== undefined) menu.sundayMenu.isDinnerSlotOpen = Boolean(sundayDinnerOpen);
+    if (sundayImage !== undefined) menu.sundayMenu.image = String(sundayImage).trim();
+    if (specialSabzi !== undefined) menu.sundayMenu.specialSabzi = String(specialSabzi).trim();
+    if (dal !== undefined) menu.sundayMenu.dal = String(dal).trim();
+    if (rice !== undefined) menu.sundayMenu.rice = String(rice).trim();
+    if (rotiPuri !== undefined) menu.sundayMenu.rotiPuri = String(rotiPuri).trim();
+    if (salad !== undefined) menu.sundayMenu.salad = String(salad).trim();
+    if (dessert !== undefined) menu.sundayMenu.dessert = String(dessert).trim();
+    if (sundayDescription !== undefined || description !== undefined) {
+        menu.sundayMenu.description = String(sundayDescription || description || '').trim();
+    }
+
+    if (!menu.sundayMenu.specialItemName && menu.sundayMenu.specialSabzi) {
+        menu.sundayMenu.specialItemName = menu.sundayMenu.specialSabzi;
+    }
+
+    // Mark as configured if items or price exist or explicitly indicated
+    if (isSundayConfigured !== undefined) {
+        menu.sundayMenu.isConfigured = Boolean(isSundayConfigured);
+    } else if (
+        menu.sundayMenu.parathaTypes ||
+        menu.sundayMenu.specialItemName || 
+        menu.sundayMenu.specialSabzi || 
+        menu.sundayMenu.dal || 
+        (menu.sundayMenu.price > 0 && menu.sundayMenu.rotiPuri)
+    ) {
+        menu.sundayMenu.isConfigured = true;
     }
 
     // Update Thalis Configuration (Regular, Desi Special, Paneer Special)
@@ -586,7 +723,25 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
     let unitPrice = 99;
     let selectedMenuItem = refs.regularItem || refs.dailyItem;
 
-    if (thaliTypeRaw.includes('desi') || thaliTypeRaw === 'desispecial') {
+    if (menu.dayOfWeek === 'Sunday') {
+        if (slot === 'Lunch' || thaliTypeRaw.includes('lunch')) {
+            thaliType = 'sundayLunch';
+            thaliName = menu.sundayMenu?.lunchItemName || 'Sunday Special Paratha Menu';
+            unitPrice = menu.sundayMenu?.lunchPrice || 99;
+            selectedMenuItem = refs.dailyItem;
+            if (menu.sundayMenu?.isLunchSlotOpen === false) {
+                return next(new AppError('Sunday Lunch slot is currently closed', 400));
+            }
+        } else {
+            thaliType = 'sundayDinner';
+            thaliName = menu.sundayMenu?.specialItemName || 'Sunday Special Feast';
+            unitPrice = menu.sundayMenu?.price || 149;
+            selectedMenuItem = refs.dailyItem;
+            if (menu.sundayMenu?.isDinnerSlotOpen === false) {
+                return next(new AppError('Sunday Dinner slot is currently closed', 400));
+            }
+        }
+    } else if (thaliTypeRaw.includes('desi') || thaliTypeRaw === 'desispecial') {
         thaliType = 'desiSpecial';
         thaliName = 'Desi Special Thali';
         unitPrice = menu.thalis?.desiSpecial?.price || 119;
@@ -605,22 +760,18 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
     } else {
         thaliType = 'regular';
         thaliName = 'Regular Thali';
-        if (menu.dayOfWeek === 'Sunday' && slot === 'Dinner') {
-            unitPrice = menu.sundayMenu?.price || 120;
-        } else {
-            unitPrice = menu.thalis?.regular?.price || menu.weekdayMenu?.fixedPrice || 99;
-        }
+        unitPrice = menu.thalis?.regular?.price || menu.weekdayMenu?.fixedPrice || 99;
         selectedMenuItem = refs.regularItem || refs.dailyItem;
         if (menu.thalis?.regular && menu.thalis.regular.isAvailable === false) {
             return next(new AppError('Regular Thali is currently not available', 400));
         }
     }
 
-    // Extra Roti server calculation
+    // Extra Roti server calculation (Disabled on Sunday)
     const extraRotiCount = Math.max(0, Number(req.body.extraRotiCount || 0));
     const extraRotiUnitPrice = menu.weekdayMenu?.extraRotiPrice || 10;
-    const isSundayDinner = menu.dayOfWeek === 'Sunday' && slot === 'Dinner';
-    const extraRotiTotal = (!isSundayDinner && extraRotiCount > 0) ? (extraRotiCount * extraRotiUnitPrice) : 0;
+    const isSunday = menu.dayOfWeek === 'Sunday';
+    const extraRotiTotal = (!isSunday && extraRotiCount > 0) ? (extraRotiCount * extraRotiUnitPrice) : 0;
 
     // Server-validated itemsPrice:
     const itemsPrice = (unitPrice * Number(quantity)) + extraRotiTotal;
