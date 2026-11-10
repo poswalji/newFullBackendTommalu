@@ -43,7 +43,7 @@ const subscriptionSchema = new mongoose.Schema({
     },
     status: {
         type: String,
-        enum: ['pending', 'active', 'paused', 'completed', 'cancelled', 'rejected'],
+        enum: ['pending', 'active', 'paused', 'completed', 'cancelled', 'rejected', 'expired'],
         default: 'pending'
     },
     startDate: {
@@ -62,6 +62,10 @@ const subscriptionSchema = new mongoose.Schema({
     rotiPreference: {
         type: String,
         default: 'Standard'
+    },
+    deliverySequence: {
+        type: Number,
+        default: 0
     },
     // Referral System
     appliedReferralCode: {

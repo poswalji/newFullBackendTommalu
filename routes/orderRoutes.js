@@ -11,6 +11,7 @@ const { protectDelivery } = require('../middleware/authMiddleware');
 // ✅ Delivery Boy routes (Custom Token Auth)
 router.get('/delivery', protectDelivery, orderController.getDeliveryOrders);
 router.put('/delivery/:orderId/delivered', protectDelivery, orderController.updateDeliveryOrderStatus);
+router.put('/delivery/:orderId/status', protectDelivery, orderController.updateDeliveryOrderStatus);
 
 // ✅ Protected order routes
 router.use(protect);

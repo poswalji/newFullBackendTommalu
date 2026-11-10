@@ -20,21 +20,9 @@ const generateSessionId = () => {
    );
 };
 
-// ✅ Delivery charge calculation - uses store-specific delivery fee
+// ✅ Delivery charge calculation - Pure Thali Model
 const calculateDeliveryCharge = async (cartTotal, storeId) => {
-   if (storeId) {
-      try {
-         const store = await Store.findById(storeId).select('deliveryFee');
-         if (store && store.deliveryFee !== undefined) {
-            return store.deliveryFee || 30; // Default to 30 if somehow undefined
-         }
-      } catch (error) {
-         console.error('Error fetching store for delivery charge:', error);
-      }
-   }
-
-   // Default delivery charge if store not found or no storeId
-   return 30;
+   return 30; // Standard Tommalu Delivery charge
 };
 
 // ✅ Calculate final amount - updated to use store-specific delivery charge
@@ -225,19 +213,9 @@ exports.addToCart = asyncHandler(async (req, res, next) => {
          });
       }
 
-      // Always ensure cart is aligned to current store before proceeding
-      cart.storeName = storeName;
-      cart.storeId = storeId;
-
-      // Prevent mixing stores
-      if (cart.storeId && cart.storeId.toString() !== storeId.toString()) {
-         return next(
-            new AppError(
-               'You can only order from one store at a time. Clear cart to change store.',
-               400
-            )
-         );
-      }
+      // Pure Thali Model: Single Kitchen
+      if (storeName) cart.storeName = storeName;
+      if (storeId) cart.storeId = storeId;
 
       // Add/update item
       const existingItem = cart?.items?.find(
@@ -369,20 +347,9 @@ exports.getCart = asyncHandler(async (req, res, next) => {
       await cart.save();
    }
 
-   // ✅ Fetch store status if storeId exists
-   if (cart.storeId) {
-      try {
-         const store = await Store.findById(cart.storeId).select('openingTime closingTime description status isOpen available');
-         if (store) {
-            const status = isStoreOpen(store);
-            cart.isStoreOpen = status.isOpen;
-            cart.storeStatusReason = status.reason;
-            cart.storeNextOpen = status.nextOpen;
-         }
-      } catch (err) {
-         console.error('Error fetching store status for cart:', err);
-      }
-   }
+   // ✅ Pure Thali Model: Kitchen is always open for meal orders
+   cart.isStoreOpen = true;
+   cart.storeStatusReason = 'Tommalu Kitchen is Open';
 
    // ✅ Calculate delivery charge and final amount
    const amounts = await calculateFinalAmount(cart);

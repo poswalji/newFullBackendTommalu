@@ -273,6 +273,8 @@ exports.getTodayMenu = catchAsync(async (req, res, next) => {
             includes: lunchItems,
             lunchSabji: menu.weekdayMenu.lunchSabji,
             dinnerSabji: menu.weekdayMenu.dinnerSabji,
+            rotiType: menu.weekdayMenu.rotiType || "Ghee Roti",
+            defaultRotiQty: menu.weekdayMenu.defaultRotiQty || 4,
             availableRotis: menu.weekdayMenu.availableRotis || [],
             extraRotiPrice: menu.weekdayMenu.extraRotiPrice || 10
         };
@@ -323,28 +325,34 @@ exports.getTodayMenu = catchAsync(async (req, res, next) => {
         regular: {
             id: "regular",
             name: "Regular Thali",
+            description: menu.thalis?.regular?.description || "Daily comfort meal with home-style goodness",
             price: regularPrice,
             isAvailable: menu.thalis?.regular?.isAvailable !== false,
             image: menu.thalis?.regular?.image || "/thali-regular.jpg",
             badge: "Everyday Value",
+            uniqueItems: menu.thalis?.regular?.uniqueItems || [],
             items: regularItems
         },
         desiSpecial: {
             id: "desiSpecial",
             name: "Desi Special Thali",
+            description: menu.thalis?.desiSpecial?.description || "Rich meal with extra roti, raita & garlic chutney",
             price: desiPrice,
             isAvailable: menu.thalis?.desiSpecial?.isAvailable !== false,
             image: menu.thalis?.desiSpecial?.image || "/thali-desi.jpg",
             badge: "Desi Ghee & Raita",
+            uniqueItems: menu.thalis?.desiSpecial?.uniqueItems || ["Boondi Raita", "Lahsun Chutney"],
             items: desiItems
         },
         paneerSpecial: {
             id: "paneerSpecial",
             name: "Paneer Special Thali",
+            description: menu.thalis?.paneerSpecial?.description || "Premium royal feast with rich paneer delicacy & sweet",
             price: paneerPrice,
             isAvailable: menu.thalis?.paneerSpecial?.isAvailable !== false,
             image: menu.thalis?.paneerSpecial?.image || "/thali-paneer.jpg",
             badge: "Royal Paneer Feast",
+            uniqueItems: menu.thalis?.paneerSpecial?.uniqueItems || ["Boondi Raita", "1 Gulab Jamun"],
             items: paneerItems
         }
     };
@@ -570,6 +578,13 @@ exports.updateMenu = catchAsync(async (req, res, next) => {
         menu.sundayMenu.image = req.body.sundayImage;
     }
 
+    if (req.body.rotiType !== undefined) menu.weekdayMenu.rotiType = String(req.body.rotiType).trim() || 'Ghee Roti';
+    if (req.body.defaultRotiQty !== undefined) menu.weekdayMenu.defaultRotiQty = Math.max(1, Number(req.body.defaultRotiQty) || 4);
+
+    if (req.body.regularDescription !== undefined) menu.thalis.regular.description = String(req.body.regularDescription).trim();
+    if (req.body.desiDescription !== undefined) menu.thalis.desiSpecial.description = String(req.body.desiDescription).trim();
+    if (req.body.paneerDescription !== undefined) menu.thalis.paneerSpecial.description = String(req.body.paneerDescription).trim();
+
     // Save Thali Accompaniments / Items
     const parseThaliItems = (val) => {
         if (!val) return null;
@@ -578,23 +593,81 @@ exports.updateMenu = catchAsync(async (req, res, next) => {
         return null;
     };
 
+    // Helper for automatic menu composition and deduplication
+    const composeThaliList = (sabji, defaultRoti, commonList = [], uniqueList = []) => {
+        const result = [];
+        const seen = new Set();
+        const normalize = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+
+        const add = (item) => {
+            if (!item || typeof item !== 'string') return;
+            const t = item.trim();
+            if (!t) return;
+            const k = normalize(t);
+            if (!seen.has(k)) {
+                seen.add(k);
+                result.push(t);
+            }
+        };
+
+        if (sabji) add(sabji);
+        const hasRotiInUnique = uniqueList.some(i => i && typeof i === 'string' && i.toLowerCase().includes('roti'));
+        if (!hasRotiInUnique && defaultRoti) {
+            add(defaultRoti);
+        }
+        commonList.forEach(add);
+        uniqueList.forEach(add);
+        return result;
+    };
+
+    // Save Thali Unique Items
+    if (req.body.regularUniqueItems !== undefined) {
+        menu.thalis.regular.uniqueItems = parseThaliItems(req.body.regularUniqueItems) || [];
+    }
+    if (req.body.desiUniqueItems !== undefined) {
+        menu.thalis.desiSpecial.uniqueItems = parseThaliItems(req.body.desiUniqueItems) || [];
+    }
+    if (req.body.paneerUniqueItems !== undefined) {
+        menu.thalis.paneerSpecial.uniqueItems = parseThaliItems(req.body.paneerUniqueItems) || [];
+    }
+
+    const defaultRotiStr = `${menu.weekdayMenu.defaultRotiQty || 4} ${menu.weekdayMenu.rotiType || 'Ghee Roti'}`;
+    const sharedCommon = menu.weekdayMenu.lunchItems || [];
+
     if (req.body.regularItems !== undefined) {
         const parsed = parseThaliItems(req.body.regularItems);
-        if (parsed) {
-            menu.thalis.regular.items = parsed;
-        }
+        if (parsed) menu.thalis.regular.items = parsed;
+    } else if (req.body.regularUniqueItems !== undefined || lunchSabji !== undefined || lunchItems !== undefined) {
+        menu.thalis.regular.items = composeThaliList(
+            menu.weekdayMenu.lunchSabji || '1 Seasonal Sabji',
+            defaultRotiStr,
+            sharedCommon,
+            menu.thalis.regular.uniqueItems || []
+        );
     }
+
     if (req.body.desiItems !== undefined) {
         const parsed = parseThaliItems(req.body.desiItems);
-        if (parsed) {
-            menu.thalis.desiSpecial.items = parsed;
-        }
+        if (parsed) menu.thalis.desiSpecial.items = parsed;
+    } else if (req.body.desiUniqueItems !== undefined || lunchSabji !== undefined || lunchItems !== undefined) {
+        menu.thalis.desiSpecial.items = composeThaliList(
+            menu.weekdayMenu.lunchSabji || '1 Seasonal Sabji',
+            `${(menu.weekdayMenu.defaultRotiQty || 4) + 1} ${menu.weekdayMenu.rotiType || 'Ghee Roti'}`,
+            sharedCommon,
+            menu.thalis.desiSpecial.uniqueItems || ['Boondi Raita', 'Lahsun Chutney']
+        );
     }
+
     if (req.body.paneerItems !== undefined) {
         const parsed = parseThaliItems(req.body.paneerItems);
-        if (parsed) {
-            menu.thalis.paneerSpecial.items = parsed;
-        }
+        if (parsed) menu.thalis.paneerSpecial.items = parsed;
+    } else if (req.body.paneerUniqueItems !== undefined || req.body.paneerSabji !== undefined || lunchItems !== undefined) {
+        menu.thalis.paneerSpecial.items = composeThaliList(
+            menu.weekdayMenu.paneerSabji || 'Paneer Butter Masala',
+            defaultRotiStr,
+            sharedCommon,
+            menu.thalis.paneerSpecial.uniqueItems || ['Boondi Raita', '1 Gulab Jamun']
+        );
     }
 
     const wasServiceOff = menu.isServiceOff;
@@ -1167,6 +1240,7 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
 // 4. Admin Dashboard Stats
 exports.getDashboardStats = catchAsync(async (req, res, next) => {
     const todayStr = getTodayDateString();
+    const DailyDelivery = require('../models/dailyDeliverySchema');
 
     // Fetch actual orders for detailed list:
     // We want orders that were placed today OR are still in an active/pending state from previous days.
@@ -1211,6 +1285,31 @@ exports.getDashboardStats = catchAsync(async (req, res, next) => {
         }
     });
 
+    // Fetch today's tiffin deliveries (without double counting revenue)
+    let tiffinsToday = [];
+    try {
+        tiffinsToday = await DailyDelivery.find({ dateString: todayStr }).lean();
+    } catch (e) {
+        console.error("Error querying daily deliveries in dashboard stats:", e);
+    }
+
+    const tiffinDeliveriesCount = tiffinsToday.length;
+    const dailyOrdersCount = todaysOrders.length;
+    const totalDeliveries = dailyOrdersCount + tiffinDeliveriesCount;
+
+    const unassignedDeliveries = 
+        todaysOrders.filter(o => !o.assignedTo).length + 
+        tiffinsToday.filter(t => !t.assignedTo).length;
+
+    const completedDeliveries = 
+        todaysOrders.filter(o => (o.status || '').toLowerCase() === 'delivered').length +
+        tiffinsToday.filter(t => (t.status || '').toLowerCase() === 'delivered').length;
+
+    const assignedRidersSet = new Set();
+    todaysOrders.forEach(o => { if (o.assignedTo) assignedRidersSet.add(o.assignedTo.toString()); });
+    tiffinsToday.forEach(t => { if (t.assignedTo) assignedRidersSet.add(t.assignedTo.toString()); });
+    const assignedRidersCount = assignedRidersSet.size;
+
     res.status(200).json({
         success: true,
         data: {
@@ -1218,6 +1317,14 @@ exports.getDashboardStats = catchAsync(async (req, res, next) => {
                 lunchCount: lunchCount,
                 dinnerCount: dinnerCount,
                 totalRevenue: totalRevenue
+            },
+            unifiedDelivery: {
+                dailyOrdersCount,
+                tiffinDeliveriesCount,
+                totalDeliveries,
+                unassignedDeliveries,
+                assignedRiders: assignedRidersCount,
+                completedDeliveries
             },
             customers: customerList
         }
@@ -1736,3 +1843,139 @@ exports.getAnalytics = catchAsync(async (req, res, next) => {
         }
     });
 });
+
+// ==========================================
+// Admin: Create Manual / WhatsApp Order (Quick POS)
+// ==========================================
+exports.createManualOrder = catchAsync(async (req, res, next) => {
+    const {
+        customerName,
+        customerPhone,
+        mobileNumber,
+        deliveryAddress,
+        items,
+        mealType,
+        deliveryCharge = 0,
+        discount = 0,
+        paymentMethod = 'whatsapp_upi',
+        paymentStatus = 'paid',
+        status = 'Confirmed',
+        notes
+    } = req.body;
+
+    const name = (customerName || '').trim();
+    const phone = (customerPhone || mobileNumber || '').trim();
+
+    if (!name) {
+        return next(new AppError('Customer name is required', 400));
+    }
+    if (!phone) {
+        return next(new AppError('Customer phone number is required', 400));
+    }
+    if (!deliveryAddress || !deliveryAddress.street) {
+        return next(new AppError('Delivery street address is required', 400));
+    }
+    if (!items || !Array.isArray(items) || items.length === 0) {
+        return next(new AppError('At least one meal item is required', 400));
+    }
+
+    const { store, regularItem, desiItem, paneerItem } = await ensureReferences();
+
+    // Clean mobile number (last 10 digits)
+    const cleanMobile = phone.replace(/\D/g, '').slice(-10);
+    let matchedUserId = null;
+    if (cleanMobile.length === 10) {
+        const existingUser = await User.findOne({
+            $or: [
+                { mobileNumber: cleanMobile },
+                { mobileNumber: `+91${cleanMobile}` },
+                { phone: cleanMobile },
+                { phone: `+91${cleanMobile}` }
+            ]
+        });
+        if (existingUser) matchedUserId = existingUser._id;
+    }
+
+    // Determine current slot (Lunch if before 4 PM, Dinner if 4 PM or later)
+    const indianHour = getIndianTime().getHours();
+    const resolvedMealType = mealType || (indianHour < 16 ? 'lunch' : 'dinner');
+
+    // Build items array with valid menuItemIds
+    const processedItems = items.map(it => {
+        let menuItemId = regularItem._id;
+        const lowerName = (it.itemName || '').toLowerCase();
+        if (lowerName.includes('desi')) menuItemId = desiItem._id;
+        else if (lowerName.includes('paneer')) menuItemId = paneerItem._id;
+
+        return {
+            menuItemId,
+            itemName: it.itemName || 'Regular Thali',
+            quantity: Math.max(1, Number(it.quantity) || 1),
+            itemPrice: Number(it.itemPrice) || 99
+        };
+    });
+
+    const subtotal = processedItems.reduce((sum, it) => sum + (it.itemPrice * it.quantity), 0);
+    const delCharge = Math.max(0, Number(deliveryCharge) || 0);
+    const disc = Math.max(0, Number(discount) || 0);
+    const finalPrice = Math.max(0, subtotal + delCharge - disc);
+
+    // Generate unique order number (WA-XXXXXX)
+    const randomSuffix = Math.random().toString(36).substring(2, 8).toUpperCase();
+    const orderNumber = `WA-${randomSuffix}`;
+
+    const newOrder = await Order.create({
+        userId: matchedUserId,
+        storeId: store._id,
+        customerName: name,
+        customerPhone: cleanMobile,
+        orderNumber,
+        notes: notes ? notes.trim() : 'Manual WhatsApp / Offline Order',
+        deliveryAddress: {
+            label: 'Home',
+            street: deliveryAddress.street.trim(),
+            city: deliveryAddress.city ? deliveryAddress.city.trim() : 'Jaipur',
+            state: deliveryAddress.state || 'Rajasthan',
+            pincode: deliveryAddress.pincode ? String(deliveryAddress.pincode).trim() : '302001',
+            country: 'India',
+            locationLink: deliveryAddress.landmark ? `Landmark: ${deliveryAddress.landmark.trim()}` : ''
+        },
+        area: deliveryAddress.area || 'Jaipur Central',
+        items: processedItems,
+        deliveryCharge: delCharge,
+        discount: disc,
+        finalPrice,
+        status: status || 'Confirmed',
+        source: 'whatsapp_manual',
+        timeSlot: resolvedMealType,
+        paymentMethod: paymentMethod === 'cash_on_delivery' ? 'cash_on_delivery' : (paymentMethod || 'whatsapp_upi'),
+        paymentStatus: paymentStatus || 'paid',
+        metadata: {
+            customerName: name,
+            customerPhone: cleanMobile,
+            orderSource: 'whatsapp_manual',
+            mealType: resolvedMealType,
+            paymentMode: paymentMethod,
+            paymentStatus: paymentStatus,
+            adminNotes: notes ? notes.trim() : 'Quick WhatsApp Order',
+            orderedItems: processedItems.map(it => `${it.quantity}x ${it.itemName}`).join(', ')
+        }
+    });
+
+    try {
+        if (notificationService && typeof notificationService.notifyNewOrder === 'function') {
+            notificationService.notifyNewOrder(newOrder).catch(() => {});
+        }
+    } catch (e) {
+        // Safe fail
+    }
+
+    const formattedOrder = normalizeNewOrder(newOrder);
+
+    res.status(201).json({
+        success: true,
+        message: 'WhatsApp / Offline order created successfully',
+        data: formattedOrder
+    });
+});
+

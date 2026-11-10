@@ -127,7 +127,8 @@ const normalizeLegacyOrder = (o) => ({
     mealType: determineMealType(o),
     paymentMethod: o.paymentMethod || 'cash_on_delivery',
     paymentStatus: o.paymentStatus || 'pending',
-    deliveryBoy: null,
+    deliveryBoy: o.assignedTo || null,
+    assignedTo: o.assignedTo || null,
     createdAt: o.createdAt,
     adminNotes: o.adminNotes || '',
     cancellationReason: o.cancellationReason || '',
@@ -155,13 +156,13 @@ const normalizeNewOrder = (o) => {
         source: 'new',
         orderNumber: o.orderNumber || o._id.toString().slice(-6).toUpperCase(),
         customer: {
-            name: o.metadata?.customerName || 'Unknown',
-            phone: o.metadata?.customerPhone || 'Unknown',
+            name: o.customerName || o.metadata?.customerName || 'Unknown',
+            phone: o.customerPhone || o.metadata?.customerPhone || 'Unknown',
             email: o.metadata?.email || '',
         },
         // flat fields for frontend compatibility
-        customerName: o.metadata?.customerName || 'Unknown',
-        mobileNumber: o.metadata?.customerPhone || 'Unknown',
+        customerName: o.customerName || o.metadata?.customerName || 'Unknown',
+        mobileNumber: o.customerPhone || o.metadata?.customerPhone || 'Unknown',
         foodName: simpleFoodName,
         quantity: o.items?.[0]?.quantity || 1,
         finalAmount: o.finalPrice,
@@ -172,13 +173,14 @@ const normalizeNewOrder = (o) => {
         status: mapStatus(o.status),
         originalStatus: o.status,
         
-        area: o.area || getAreaFromAddress(o.deliveryAddress),
+        area: o.area && o.area !== 'other' ? o.area : getAreaFromAddress(o.deliveryAddress),
         deliveryAddress: o.deliveryAddress,
         
         mealType: o.timeSlot || o.metadata?.mealType || 'Lunch',
         paymentMethod: o.paymentMethod || 'cash_on_delivery',
         paymentStatus: o.paymentStatus || (o.paymentId ? 'received' : 'pending'),
         deliveryBoy: o.assignedTo || null,
+        assignedTo: o.assignedTo || null,
         createdAt: o.createdAt,
         adminNotes: o.metadata?.adminNotes || o.rejectionReason || '',
         cancellationReason: o.cancellationReason || '',
@@ -187,12 +189,14 @@ const normalizeNewOrder = (o) => {
 };
 
 function getAreaFromAddress(addr) {
-    if (!addr) return 'other';
-    const combined = `${addr.street} ${addr.landmark} ${addr.city}`.toLowerCase();
-    if (combined.includes('nims')) return 'nims';
-    if (combined.includes('achrol')) return 'achrol';
-    if (combined.includes('chomu')) return 'chomu';
-    return 'other';
+    if (!addr) return 'Area Not Assigned';
+    const combined = `${addr.street || ''} ${addr.landmark || ''} ${addr.city || ''}`.toLowerCase();
+    if (combined.includes('nims')) return 'NIMS';
+    if (combined.includes('achrol')) return 'Achrol';
+    if (combined.includes('amity')) return 'Amity';
+    if (combined.includes('chandwaji')) return 'Chandwaji';
+    if (combined.includes('chomu')) return 'Chomu';
+    return addr.city || 'Area Not Assigned';
 }
 
 function determineMealType(o) {

@@ -202,6 +202,7 @@ app.use("/api/referrals", require("./routes/referralRoutes"));
 app.use("/api/delivery-boys", require("./routes/deliveryBoyRoutes"));
 // app.use("/api/admin/homemade-food", require("./routes/homemadeFoodRoutes")); // Moved up
 app.use("/api/homemade", require("./routes/homemadeFoodRoutes")); // Public access alias
+app.use("/api/inventory", require("./routes/inventoryRoutes"));
 
 // Razorpay Standard Web Checkout direct routes (Step 1 & Step 3)
 const razorpayController = require("./controllers/razorpayController");

@@ -51,7 +51,11 @@ const Store = require("./store"); // import Store model
 
 const OrderSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: false },
-  storeId: { type: mongoose.Schema.Types.ObjectId, ref: "Store", required: true },
+  customerName: { type: String, trim: true },
+  customerPhone: { type: String, trim: true },
+  orderNumber: { type: String, trim: true },
+  notes: { type: String, trim: true },
+  storeId: { type: mongoose.Schema.Types.ObjectId, ref: "Store", required: false },
   orderTime: { type: Date, default: Date.now },
   deliveredTime: { type: Date },
 
@@ -86,7 +90,8 @@ const OrderSchema = new mongoose.Schema({
       "Pending", "Confirmed", "OutForDelivery", "Delivered", "Cancelled", "Rejected",
       "pending", "confirmed", "out_for_delivery", "delivered", "cancelled",
       "preparing", "ready", "refund_initiated", "refund_completed",
-      "payment_pending", "payment_received", "payment_failed"
+      "payment_pending", "payment_received", "payment_failed",
+      "assigned", "accepted", "picked_up", "failed"
     ],
     default: "Pending"
   },
@@ -104,8 +109,13 @@ const OrderSchema = new mongoose.Schema({
   // ✅ Payment tracking
   paymentMethod: {
     type: String,
-    enum: ['cash_on_delivery', 'online', 'wallet'],
+    enum: ['cash_on_delivery', 'online', 'wallet', 'whatsapp_upi'],
     default: 'cash_on_delivery'
+  },
+  paymentStatus: {
+    type: String,
+    enum: ['pending', 'paid', 'failed'],
+    default: 'pending'
   },
   paymentId: {
     type: mongoose.Schema.Types.ObjectId,
@@ -138,16 +148,25 @@ const OrderSchema = new mongoose.Schema({
     ref: 'DeliveryBoy',
     default: null
   },
+  assignedAt: {
+    type: Date
+  },
+  pickedUpAt: {
+    type: Date
+  },
+  failureReason: {
+    type: String
+  },
   timeSlot: {
     type: String,
-    enum: ['lunch', 'dinner', null],
+    enum: ['lunch', 'dinner', 'any', null],
     default: null
   },
-  // ✅ Area-based delivery
+  // ✅ Area-based delivery (Dynamic cluster)
   area: {
     type: String,
-    enum: ['nims', 'achrol', 'chomu', 'other'],
-    default: 'other'
+    default: 'Area Not Assigned',
+    trim: true
   },
   // ✅ Source tracking for WhatsApp orders
   source: {
@@ -159,11 +178,17 @@ const OrderSchema = new mongoose.Schema({
   isSubscription: {
     type: Boolean,
     default: false
+  },
+  // ✅ Delivery Route Stop Sequence (Admin assigned sequence)
+  deliverySequence: {
+    type: Number,
+    default: 0
   }
 }, { timestamps: true });
 
 // ✅ Index for fast delivery boy assignment queries
 OrderSchema.index({ area: 1, assignedTo: 1 });
+OrderSchema.index({ assignedTo: 1, createdAt: -1 });
 
 // Pre-save hook to calculate finalPrice if not set
 OrderSchema.pre('save', function (next) {

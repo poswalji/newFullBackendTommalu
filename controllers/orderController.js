@@ -106,29 +106,19 @@ exports.createOrder = asyncHandler(async (req, res, next) => {
         return next(new AppError('Missing required fields or invalid data', 400));
     }
 
-    // Get storeId from the first menu item (support menuItemId or menuId)
+    // Pure Thali Model: Single central Tommalu Kitchen (no external store or storeOwner required)
     const firstItem = items[0] || {};
     const firstMenuId = firstItem.menuItemId || firstItem.menuId;
-    const menuItem = await Menu.findById(firstMenuId);
-    if (!menuItem) {
-        return next(new AppError("Menu item not found", 404));
-    }
-
-    // Ensure storeId is an ObjectId, not a populated object
-    const storeId = menuItem.storeId?._id || menuItem.storeId;
-    if (!storeId) {
-        return next(new AppError('Store ID not found for menu item', 400));
-    }
-
-    // ✅ CHECK IF STORE IS OPEN
-    const store = await Store.findById(storeId);
-    if (!store) {
-        return next(new AppError('Store not found', 404));
-    }
-
-    const storeStatus = isStoreOpen(store);
-    if (!storeStatus.isOpen) {
-        return next(new AppError(`Store is currently closed: ${storeStatus.reason}. Please try again later.`, 400));
+    let storeId = undefined;
+    if (firstMenuId) {
+        try {
+            const menuItem = await Menu.findById(firstMenuId);
+            if (menuItem && menuItem.storeId) {
+                storeId = menuItem.storeId?._id || menuItem.storeId;
+            }
+        } catch (e) {
+            // Ignore if custom thali item
+        }
     }
 
     // Verify user exists
@@ -748,19 +738,8 @@ exports.createOrderFromCart = asyncHandler(async (req, res, next) => {
         return next(new AppError('Delivery address is required', 400));
     }
 
-    if (!cart.storeId) {
-        return next(new AppError('Invalid cart data', 400));
-    }
-
-    // ✅ CHECK IF STORE IS OPEN
-    const storeForCart = await Store.findById(cart.storeId);
-    if (!storeForCart) {
-        return next(new AppError('Store not found', 404));
-    }
-    const cartStoreStatus = isStoreOpen(storeForCart);
-    if (!cartStoreStatus.isOpen) {
-        return next(new AppError(`Store is currently closed: ${cartStoreStatus.reason}. Cannot place order.`, 400));
-    }
+    // Pure Thali Model: Single central Tommalu Kitchen
+    const storeForCart = cart.storeId ? await Store.findById(cart.storeId) : null;
 
     // ✅ FIXED: Use menuItemId (schema ke according) and ensure all required fields
     // If menuItemId is not populated, fetch the menu item to get name and image
@@ -1344,53 +1323,205 @@ exports.updateOrderStatusAdmin = asyncHandler(async (req, res, next) => {
     });
 });
 
-// ✅ DELIVERY BOY ENDPOINTS
+// ✅ DELIVERY BOY ENDPOINTS (UNIFIED DAILY ORDERS + TIFFIN DELIVERIES)
 exports.getDeliveryOrders = asyncHandler(async (req, res, next) => {
-    // Only show orders assigned to the logged-in delivery boy
+    // Only show deliveries assigned to the logged-in delivery boy (Strict Isolation)
     const deliveryBoyId = req.deliveryBoy.id;
-    console.log('Fetching orders for deliveryBoyId:', deliveryBoyId);
+    const { getIndianDateString, getStartOfDayFromDateString } = require('../services/tiffinDeliveryService');
+    const DailyDelivery = require('../models/dailyDeliverySchema');
+    const { HomemadeFoodOrder } = require('../models/homemadeFood');
     
-    const query = { 
-        createdAt: { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) }
-    };    
-    if (req.query.status) {
-        query.status = req.query.status;
-    }
+    const todayIstString = getIndianDateString(new Date());
+    const startOfDay = getStartOfDayFromDateString(todayIstString);
 
-    const orders = await Order.find(query)
-        .populate('userId', 'name email phone')
-        .populate('storeId', 'storeName address')
-        .sort({ createdAt: -1 });
+    // 1. Fetch Assigned Daily Food Orders
+    const [orders, legacyOrders, tiffins] = await Promise.all([
+        Order.find({
+            assignedTo: deliveryBoyId,
+            createdAt: { $gte: startOfDay }
+        }).populate('userId', 'name email phone').sort({ createdAt: -1 }).lean(),
 
-    console.log(`Found ${orders.length} orders for this delivery boy. Query:`, query);
+        HomemadeFoodOrder.find({
+            assignedTo: deliveryBoyId,
+            createdAt: { $gte: startOfDay }
+        }).populate('userId', 'name email phone').sort({ createdAt: -1 }).lean(),
 
-    // Format orders
-    const formattedOrders = orders.map(order => {
+        DailyDelivery.find({
+            assignedTo: deliveryBoyId,
+            dateString: todayIstString
+        }).populate('subscriptionId').sort({ createdAt: -1 }).lean()
+    ]);
+
+    const formattedList = [];
+
+    // Format new Orders
+    orders.forEach(order => {
         const isHomemade = order.metadata?.isHomemade === true;
         const isManual = order.source === 'whatsapp_manual';
-        
-        return {
-            id: order._id,
-            customerName: isManual ? order.metadata?.customerName : (isHomemade ? order.metadata?.customerName : order.userId?.name),
-            phone: isManual ? order.metadata?.customerPhone : (isHomemade ? order.metadata?.customerPhone : order.userId?.phone),
+
+        formattedList.push({
+            id: order._id.toString(),
+            orderId: order._id.toString(),
+            orderNumber: order.orderNumber || `ORD-${order._id.toString().slice(-6).toUpperCase()}`,
+            deliveryType: 'daily',
+            customerName: isManual ? order.metadata?.customerName : (isHomemade ? order.metadata?.customerName : (order.userId?.name || 'Customer')),
+            phone: isManual ? order.metadata?.customerPhone : (isHomemade ? order.metadata?.customerPhone : (order.userId?.phone || '')),
             address: order.deliveryAddress,
-            items: order.items,
-            timeSlot: isManual ? order.timeSlot : (isHomemade ? order.metadata?.mealType : order.timeSlot),
-            paymentMethod: order.paymentMethod,
+            items: order.items || [],
+            timeSlot: isManual ? order.timeSlot : (isHomemade ? order.metadata?.mealType : order.timeSlot) || 'lunch',
+            paymentMethod: order.paymentMethod || 'cash_on_delivery',
             status: order.status,
             assignedTo: order.assignedTo,
-            area: order.area || 'Home Delivery',
+            area: order.area && order.area !== 'other' ? order.area : (order.deliveryAddress?.city || 'Home Delivery'),
             createdAt: order.createdAt,
-            specialInstructions: isHomemade ? order.metadata?.orderedItems : '',
+            specialInstructions: isHomemade ? (order.metadata?.orderedItems || '') : (order.specialInstructions || ''),
             source: order.source || 'website',
-            isSubscription: order.isSubscription || false,
-            collectionAmount: order.isSubscription ? 0 : order.finalPrice,
-            finalPrice: order.finalPrice
-        };
+            isSubscription: false,
+            deliverySequence: order.deliverySequence || 0,
+            collectionAmount: order.paymentMethod === 'cash_on_delivery' ? (order.finalPrice || 0) : 0,
+            finalPrice: order.finalPrice || 0,
+            sourceModel: 'Order'
+        });
     });
 
-    // ✅ Group by area
-    const groupedOrders = formattedOrders.reduce((acc, order) => {
+    // Format legacy HomemadeFoodOrders
+    legacyOrders.forEach(lo => {
+        formattedList.push({
+            id: lo._id.toString(),
+            orderId: lo._id.toString(),
+            orderNumber: lo.orderNumber || `HMF-${lo._id.toString().slice(-6).toUpperCase()}`,
+            deliveryType: 'daily',
+            customerName: lo.customerName || (lo.userId?.name || 'Customer'),
+            phone: lo.mobileNumber || (lo.userId?.phone || ''),
+            address: lo.deliveryAddress,
+            items: [{ itemName: lo.foodName || 'Homemade Thali', quantity: lo.quantity || 1 }],
+            timeSlot: lo.preferredDeliverySlot === 'evening' ? 'dinner' : 'lunch',
+            paymentMethod: lo.paymentMethod || 'cash_on_delivery',
+            status: lo.status,
+            assignedTo: lo.assignedTo,
+            area: lo.area && lo.area !== 'other' ? lo.area : (lo.deliveryAddress?.city || 'Home Delivery'),
+            createdAt: lo.createdAt,
+            specialInstructions: lo.specialInstructions || lo.adminNotes || '',
+            source: 'homemade',
+            isSubscription: false,
+            deliverySequence: lo.deliverySequence || 0,
+            collectionAmount: lo.paymentMethod === 'cash_on_delivery' ? (lo.finalAmount || 0) : 0,
+            finalPrice: lo.finalAmount || 0,
+            sourceModel: 'HomemadeFoodOrder'
+        });
+    });
+
+    // Format Daily Tiffin Deliveries
+    tiffins.forEach(t => {
+        const sub = t.subscriptionId || {};
+        formattedList.push({
+            id: t._id.toString(),
+            orderId: t._id.toString(),
+            orderNumber: `TIF-${t._id.toString().slice(-6).toUpperCase()}`,
+            deliveryType: 'tiffin',
+            customerName: t.customerName || sub.customerName || 'Subscriber',
+            phone: t.mobileNumber || sub.mobileNumber || '',
+            address: t.deliveryAddress || sub.deliveryAddress,
+            items: t.menuItems?.length ? t.menuItems.map(m => ({ itemName: m.name, quantity: m.quantity })) : [
+                { itemName: `${t.planName || sub.planName || 'Tiffin Thali'} (${(t.slot || 'lunch').toUpperCase()})`, quantity: t.quantity || 1 }
+            ],
+            timeSlot: (t.slot || 'lunch').toLowerCase(),
+            paymentMethod: 'Prepaid Plan',
+            status: t.status === 'scheduled' || t.status === 'assigned' ? 'OutForDelivery' : (t.status === 'delivered' ? 'Delivered' : t.status),
+            rawStatus: t.status,
+            assignedTo: t.assignedTo,
+            area: t.area || 'Home Delivery',
+            createdAt: t.createdAt,
+            specialInstructions: t.notes || sub.adminNotes || '',
+            source: 'tiffin_subscription',
+            isSubscription: true,
+            deliverySequence: t.deliverySequence || sub.deliverySequence || 0,
+            collectionAmount: 0, // Prepaid!
+            finalPrice: 0,
+            sourceModel: 'DailyDelivery'
+        });
+    });
+
+    // Optional status filter from rider query
+    let filteredList = formattedList;
+    if (req.query.status) {
+        const qStatus = req.query.status.toLowerCase();
+        filteredList = filteredList.filter(d => (d.status || '').toLowerCase() === qStatus);
+    }
+
+    // Helper to calculate waypoint on-the-way score (Lower score = earlier on the road / delivered first)
+    const getRouteWaypointScore = (item) => {
+        // 1. Explicit admin sequence (if set 1, 2, 3...) takes top priority
+        if (item.deliverySequence && Number(item.deliverySequence) > 0) {
+            return Number(item.deliverySequence);
+        }
+
+        const fullAddress = [
+            item.address?.street || '',
+            item.address?.landmark || '',
+            item.address?.label || '',
+            item.address?.city || '',
+            item.specialInstructions || '',
+            item.area || ''
+        ].join(' ').toLowerCase();
+
+        // 2. NIMS and Delhi Highway Route Sequence (From Highway into Campus):
+        // Waypoint 1: Chandwaji, Achrol Cut, Highway junctions (Highway Entrance - First on the road)
+        if (fullAddress.includes('chandwaji') || fullAddress.includes('delhi highway') || fullAddress.includes('achrol cut') || fullAddress.includes('highway') || fullAddress.includes('nh 11') || fullAddress.includes('nh-11') || fullAddress.includes('nh 48') || fullAddress.includes('nh-48')) {
+            return 100;
+        }
+        // Waypoint 2: Shobha Nagar / Outer approach
+        if (fullAddress.includes('shobha nagar') || fullAddress.includes('outer') || fullAddress.includes('bypass') || fullAddress.includes('service lane')) {
+            return 200;
+        }
+        // Waypoint 3: NIMS Main Entrance / Gate 1 / Gate 2 / Security Desk / Guard Room / Reception
+        if (fullAddress.includes('main gate') || fullAddress.includes('gate 1') || fullAddress.includes('gate 2') || fullAddress.includes('gate no') || fullAddress.includes('security') || fullAddress.includes('guard') || fullAddress.includes('front gate') || fullAddress.includes('entrance') || fullAddress.includes('reception')) {
+            return 300;
+        }
+        // Waypoint 4: Front Campus: Boys Hostels, Engineering Block, Law, Management, Pharmacy
+        if (fullAddress.includes('boys hostel') || fullAddress.includes('bh1') || fullAddress.includes('bh2') || fullAddress.includes('bh3') || fullAddress.includes('bh4') || fullAddress.includes('hostel 1') || fullAddress.includes('hostel 2') || fullAddress.includes('engineering') || fullAddress.includes('b.tech') || fullAddress.includes('pharmacy') || fullAddress.includes('law') || fullAddress.includes('management') || fullAddress.includes('polytechnic')) {
+            return 400;
+        }
+        // Waypoint 5: Central Campus Academic, Library, Admin Block, Canteen
+        if (fullAddress.includes('academic') || fullAddress.includes('library') || fullAddress.includes('admin block') || fullAddress.includes('auditorium') || fullAddress.includes('central') || fullAddress.includes('canteen') || fullAddress.includes('cafeteria')) {
+            return 500;
+        }
+        // Waypoint 6: Medical College, NIMS Hospital, Dental, OPD, Nursing, Trauma Center
+        if (fullAddress.includes('hospital') || fullAddress.includes('opd') || fullAddress.includes('medical college') || fullAddress.includes('dental') || fullAddress.includes('mbbs') || fullAddress.includes('emergency') || fullAddress.includes('trauma') || fullAddress.includes('nursing') || fullAddress.includes('ward') || fullAddress.includes('patient') || fullAddress.includes('doctor')) {
+            return 600;
+        }
+        // Waypoint 7: Girls Hostels (Inner campus)
+        if (fullAddress.includes('girls hostel') || fullAddress.includes('gh1') || fullAddress.includes('gh2') || fullAddress.includes('gh3') || fullAddress.includes('gh4') || fullAddress.includes('hostel 3') || fullAddress.includes('hostel 4') || fullAddress.includes('nursing hostel') || fullAddress.includes('medical hostel')) {
+            return 700;
+        }
+        // Waypoint 8: Inner campus Staff Quarters, Faculty Residences, Doctors Colony, Shishwar
+        if (fullAddress.includes('staff quarter') || fullAddress.includes('staff') || fullAddress.includes('doctor quarter') || fullAddress.includes('faculty') || fullAddress.includes('residence') || fullAddress.includes('prof') || fullAddress.includes('shishwar') || fullAddress.includes('flats') || fullAddress.includes('rear gate')) {
+            return 800;
+        }
+
+        // Default neutral middle score for unspecified locations
+        return 550;
+    };
+
+    // 1. First sort filteredList by deliverySequence or waypoint score
+    filteredList.sort((a, b) => {
+        const seqA = a.deliverySequence || 0;
+        const seqB = b.deliverySequence || 0;
+        if (seqA > 0 && seqB > 0) return seqA - seqB;
+        if (seqA > 0) return -1;
+        if (seqB > 0) return 1;
+
+        const scoreA = getRouteWaypointScore(a);
+        const scoreB = getRouteWaypointScore(b);
+        if (scoreA !== scoreB) return scoreA - scoreB;
+        const pincodeA = a.address?.pincode || '';
+        const pincodeB = b.address?.pincode || '';
+        if (pincodeA !== pincodeB) return pincodeA.localeCompare(pincodeB);
+        return (a.address?.street || '').localeCompare(b.address?.street || '');
+    });
+
+    // 2. Group by area
+    const groupedOrders = filteredList.reduce((acc, order) => {
         const area = order.area || 'Home Delivery';
         if (!acc[area]) {
             acc[area] = [];
@@ -1399,9 +1530,25 @@ exports.getDeliveryOrders = asyncHandler(async (req, res, next) => {
         return acc;
     }, {});
 
-    // ✅ Sort within each area group (nearby first - using pincode/street as proxy)
+    // 3. Sort within each area group (Admin assigned sequence takes top priority!)
     Object.keys(groupedOrders).forEach(area => {
         groupedOrders[area].sort((a, b) => {
+            const seqA = a.deliverySequence || 0;
+            const seqB = b.deliverySequence || 0;
+
+            // Admin manual sequence ALWAYS takes top precedence
+            if (seqA > 0 && seqB > 0) {
+                return seqA - seqB;
+            }
+            if (seqA > 0) return -1;
+            if (seqB > 0) return 1;
+
+            // Otherwise sort by intelligent geographical waypoint score
+            const scoreA = getRouteWaypointScore(a);
+            const scoreB = getRouteWaypointScore(b);
+            if (scoreA !== scoreB) {
+                return scoreA - scoreB;
+            }
             const pincodeA = a.address?.pincode || '';
             const pincodeB = b.address?.pincode || '';
             if (pincodeA !== pincodeB) {
@@ -1409,55 +1556,183 @@ exports.getDeliveryOrders = asyncHandler(async (req, res, next) => {
             }
             return (a.address?.street || '').localeCompare(b.address?.street || '');
         });
+
+        // Assign human-readable Stop sequence numbers and route labels
+        groupedOrders[area].forEach((order, idx) => {
+            order.stopNumber = (order.deliverySequence && order.deliverySequence > 0) ? order.deliverySequence : (idx + 1);
+            order.stopLabel = `Stop #${order.stopNumber}`;
+            order.routePriority = order.stopNumber === 1 ? 'First Delivery (पहला ड्रॉप)' : `Stop #${order.stopNumber}`;
+        });
+    });
+
+    // 4. Sort area clusters so the cluster containing Stop #1 is rendered at the very top
+    const sortedGroupedOrders = {};
+    Object.keys(groupedOrders)
+        .sort((areaA, areaB) => {
+            const minA = Math.min(...groupedOrders[areaA].map(o => o.stopNumber || 999999));
+            const minB = Math.min(...groupedOrders[areaB].map(o => o.stopNumber || 999999));
+            return minA - minB;
+        })
+        .forEach(area => {
+            sortedGroupedOrders[area] = groupedOrders[area];
+        });
+
+    // Calculate rider cash summary for today's shift:
+    let cashCollected = 0; // Delivered COD orders (Cash In Hand)
+    let cashPending = 0;   // Pending/OutForDelivery COD orders (Yet to collect)
+    let totalTiffins = 0;
+    let totalDailyOrders = 0;
+    let codDeliveredCount = 0;
+    let codPendingCount = 0;
+
+    formattedList.forEach(item => {
+        const isTiffin = item.deliveryType === 'tiffin' || item.isSubscription;
+        if (isTiffin) {
+            totalTiffins++;
+        } else {
+            totalDailyOrders++;
+        }
+
+        const isCOD = item.paymentMethod === 'cash_on_delivery';
+        const st = (item.status || '').toLowerCase();
+        const isDelivered = st === 'delivered';
+        const isFailedOrCancelled = st === 'failed' || st === 'cancelled' || st === 'rejected';
+
+        if (isCOD) {
+            const amount = Number(item.collectionAmount || item.finalPrice || 0);
+            if (isDelivered) {
+                cashCollected += amount;
+                codDeliveredCount++;
+            } else if (!isFailedOrCancelled) {
+                cashPending += amount;
+                codPendingCount++;
+            }
+        }
     });
 
     res.status(200).json({
         success: true,
-        data: groupedOrders,
-        total: orders.length
+        data: sortedGroupedOrders,
+        total: formattedList.length,
+        rider: {
+            id: req.deliveryBoy._id,
+            name: req.deliveryBoy.name,
+            phone: req.deliveryBoy.phone,
+            isActive: req.deliveryBoy.isActive
+        },
+        financials: {
+            cashCollected,
+            cashPending,
+            codDeliveredCount,
+            codPendingCount,
+            totalTiffins,
+            totalDailyOrders
+        }
     });
 });
 
 exports.updateDeliveryOrderStatus = asyncHandler(async (req, res, next) => {
     const deliveryBoyId = req.deliveryBoy.id;
     const orderId = req.params.orderId;
+    const { status, failureReason } = req.body;
 
-    const order = await Order.findById(orderId);
-    if (!order) {
-        return next(new AppError('Order not found', 404));
-    }
-
-    const { status } = req.body;
     if (!status) {
         return next(new AppError('Status is required', 400));
     }
 
-    order.status = status;
-    order.assignedTo = deliveryBoyId;
-    
-    if (status === 'Delivered') {
-        order.deliveredTime = new Date();
-        
-        try {
-            const payment = await Payment.findOne({ orderId: order._id });
-            if (payment && payment.paymentMethod === 'cash_on_delivery' && payment.status === 'pending') {
-                payment.status = 'completed';
-                await payment.markEligibleForPayout();
-                await payment.save();
+    const DailyDelivery = require('../models/dailyDeliverySchema');
+    const { HomemadeFoodOrder } = require('../models/homemadeFood');
+
+    // 1. Find delivery across models
+    let doc = await Order.findById(orderId);
+    let modelType = 'Order';
+
+    if (!doc) {
+      doc = await DailyDelivery.findById(orderId);
+      modelType = 'DailyDelivery';
+    }
+
+    if (!doc) {
+      doc = await HomemadeFoodOrder.findById(orderId);
+      modelType = 'HomemadeFoodOrder';
+    }
+
+    if (!doc) {
+        return next(new AppError('Delivery record not found', 404));
+    }
+
+    // 2. Security: Verify delivery is assigned to the authenticated rider
+    const currentAssigned = doc.assignedTo || doc.deliveryBoyId;
+    if (!currentAssigned || currentAssigned.toString() !== deliveryBoyId.toString()) {
+        return next(new AppError('You are not authorized to update this delivery (not assigned to you)', 403));
+    }
+
+    // 3. Prevent modification of already delivered orders
+    if ((doc.status || '').toLowerCase() === 'delivered') {
+        return next(new AppError('This delivery has already been marked as Delivered and cannot be modified.', 400));
+    }
+
+    // 4. Map and validate status transitions
+    const normalizedTarget = status.toString().trim();
+    const cleanTarget = normalizedTarget.toLowerCase().replace(/[\s_-]+/g, '');
+
+    const now = new Date();
+
+    if (modelType === 'DailyDelivery') {
+        if (cleanTarget === 'delivered') {
+            doc.status = 'delivered';
+            doc.deliveredAt = now;
+        } else if (cleanTarget === 'failed') {
+            doc.status = 'failed';
+            doc.failureReason = failureReason || 'Delivery failed';
+        } else if (cleanTarget === 'pickedup' || cleanTarget === 'outfordelivery') {
+            doc.status = 'out_for_delivery';
+            doc.pickedUpAt = now;
+        } else if (cleanTarget === 'accepted') {
+            doc.status = 'accepted';
+        } else {
+            doc.status = normalizedTarget;
+        }
+    } else {
+        // Order or HomemadeFoodOrder
+        if (cleanTarget === 'delivered') {
+            doc.status = modelType === 'Order' ? 'Delivered' : 'delivered';
+            doc.deliveredTime = now;
+            doc.deliveredAt = now;
+
+            // Handle COD payment completion
+            try {
+                const payment = await Payment.findOne({ orderId: doc._id });
+                if (payment && payment.paymentMethod === 'cash_on_delivery' && payment.status === 'pending') {
+                    payment.status = 'completed';
+                    await payment.markEligibleForPayout();
+                    await payment.save();
+                }
+            } catch (err) {
+                console.error('Error updating payment on delivery', err);
             }
-        } catch (err) {
-            console.error('Error updating payment on delivery', err);
+        } else if (cleanTarget === 'failed') {
+            doc.status = 'failed';
+            doc.failureReason = failureReason || 'Delivery failed';
+        } else if (cleanTarget === 'pickedup' || cleanTarget === 'outfordelivery') {
+            doc.status = modelType === 'Order' ? 'OutForDelivery' : 'out_for_delivery';
+            doc.pickedUpAt = now;
+        } else if (cleanTarget === 'accepted') {
+            doc.status = 'accepted';
+        } else {
+            doc.status = normalizedTarget;
         }
     }
 
-    await order.save();
+    await doc.save();
 
     res.status(200).json({
         success: true,
-        message: `Order marked as ${status}`,
+        message: `Delivery status updated to ${doc.status}`,
         data: {
-            id: order._id,
-            status: order.status
+            id: doc._id,
+            status: doc.status,
+            deliveredAt: doc.deliveredAt || doc.deliveredTime || null
         }
     });
 });

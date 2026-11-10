@@ -453,6 +453,14 @@ exports.updateSubscriptionStatus = catchAsync(async (req, res, next) => {
         await session.commitTransaction();
         session.endSession();
 
+        // Trigger delivery refresh so delivery schedule updates if paused or resumed
+        try {
+            const { generateDailyTiffinDeliveries } = require('../services/tiffinDeliveryService');
+            await generateDailyTiffinDeliveries();
+        } catch (e) {
+            console.error('Error syncing deliveries on status update:', e.message);
+        }
+
         res.status(200).json({
             success: true,
             message: 'Subscription status updated',
@@ -463,6 +471,101 @@ exports.updateSubscriptionStatus = catchAsync(async (req, res, next) => {
         session.endSession();
         return next(error);
     }
+});
+
+// Full Edit: Update Subscription Details
+exports.updateSubscriptionDetails = catchAsync(async (req, res, next) => {
+    const { id } = req.params;
+    const {
+        customerName,
+        mobileNumber,
+        deliveryAddress,
+        planType,
+        planName,
+        price,
+        duration,
+        startDate,
+        endDate,
+        quantity,
+        rotiPreference,
+        status,
+        adminNotes
+    } = req.body;
+
+    const subscription = await Subscription.findById(id);
+    if (!subscription) return next(new AppError('Subscription not found', 404));
+
+    if (customerName) subscription.customerName = customerName.trim();
+    if (mobileNumber) subscription.mobileNumber = mobileNumber.trim();
+    if (deliveryAddress) {
+        subscription.deliveryAddress = {
+            street: deliveryAddress.street ? deliveryAddress.street.trim() : subscription.deliveryAddress.street,
+            landmark: deliveryAddress.landmark !== undefined ? deliveryAddress.landmark.trim() : subscription.deliveryAddress.landmark,
+            city: deliveryAddress.city ? deliveryAddress.city.trim() : subscription.deliveryAddress.city,
+            pincode: deliveryAddress.pincode ? String(deliveryAddress.pincode).trim() : subscription.deliveryAddress.pincode,
+            coordinates: deliveryAddress.coordinates || subscription.deliveryAddress.coordinates
+        };
+    }
+    if (planType && ['lunch', 'dinner', 'both'].includes(planType)) {
+        subscription.planType = planType;
+    }
+    if (planName) subscription.planName = planName.trim();
+    if (price !== undefined && !isNaN(Number(price))) {
+        subscription.price = Number(price);
+    }
+    if (duration !== undefined && !isNaN(Number(duration))) {
+        subscription.duration = Math.max(1, Number(duration));
+    }
+    if (startDate) {
+        const s = new Date(startDate);
+        s.setHours(0, 0, 0, 0);
+        subscription.startDate = s;
+    }
+    if (endDate) {
+        const e = new Date(endDate);
+        e.setHours(23, 59, 59, 999);
+        subscription.endDate = e;
+    }
+    if (quantity !== undefined && !isNaN(Number(quantity))) {
+        subscription.quantity = Math.max(1, Number(quantity));
+    }
+    if (rotiPreference) {
+        subscription.rotiPreference = rotiPreference.trim();
+    }
+    if (status && ['pending', 'active', 'paused', 'completed', 'cancelled', 'rejected', 'expired'].includes(status)) {
+        subscription.status = status;
+    }
+    if (adminNotes !== undefined) {
+        subscription.adminNotes = adminNotes.trim();
+    }
+    if (req.body.deliverySequence !== undefined && !isNaN(Number(req.body.deliverySequence))) {
+        subscription.deliverySequence = Math.max(0, Number(req.body.deliverySequence));
+        // Update any pending daily deliveries today with this sequence
+        try {
+            await DailyDelivery.updateMany(
+                { subscriptionId: subscription._id, status: { $in: ['scheduled', 'pending', 'confirmed', 'assigned', 'out_for_delivery'] } },
+                { deliverySequence: subscription.deliverySequence }
+            );
+        } catch (seqSyncErr) {
+            console.error('Failed to sync deliverySequence to dailyDeliveries:', seqSyncErr.message);
+        }
+    }
+
+    await subscription.save();
+
+    // Re-generate daily delivery records if active or paused
+    try {
+        const { generateDailyTiffinDeliveries } = require('../services/tiffinDeliveryService');
+        await generateDailyTiffinDeliveries();
+    } catch (e) {
+        console.error('Error re-generating deliveries after subscription edit:', e.message);
+    }
+
+    res.status(200).json({
+        success: true,
+        message: 'Subscription details updated successfully',
+        data: subscription
+    });
 });
 
 // Admin Add Pause
@@ -621,5 +724,146 @@ exports.rejectPauseRequest = catchAsync(async (req, res, next) => {
         success: true,
         message: 'Pause request rejected',
         data: subscription
+    });
+});
+
+// ==========================================
+// 6. Admin: Create Manual / WhatsApp Subscription
+// ==========================================
+exports.createManualSubscription = catchAsync(async (req, res, next) => {
+    const {
+        customerName,
+        mobileNumber,
+        deliveryAddress,
+        planId,
+        planName,
+        price,
+        planType,
+        duration = 30,
+        startDate,
+        quantity = 1,
+        rotiPreference = 'Standard',
+        paymentMethod = 'whatsapp_upi',
+        paymentStatus = 'paid',
+        adminNotes
+    } = req.body;
+
+    if (!customerName || !customerName.trim()) {
+        return next(new AppError('Customer name is required', 400));
+    }
+    if (!mobileNumber || !mobileNumber.trim()) {
+        return next(new AppError('Customer mobile number is required', 400));
+    }
+    if (!deliveryAddress || !deliveryAddress.street) {
+        return next(new AppError('Delivery address street is required', 400));
+    }
+    if (!planType || !['lunch', 'dinner', 'both'].includes(planType)) {
+        return next(new AppError('Plan type must be lunch, dinner, or both', 400));
+    }
+
+    let resolvedPlanId = planId;
+    let resolvedPlanTitle = planName;
+    let resolvedPrice = Number(price);
+
+    if (planId && mongoose.Types.ObjectId.isValid(planId)) {
+        const plan = await SubscriptionPlan.findById(planId);
+        if (plan) {
+            resolvedPlanTitle = resolvedPlanTitle || plan.title;
+            if (isNaN(resolvedPrice) || resolvedPrice <= 0) {
+                resolvedPrice = plan.price;
+            }
+        }
+    }
+
+    if (!resolvedPlanId) {
+        const existingPlan = await SubscriptionPlan.findOne({ planType, isActive: true }) || await SubscriptionPlan.findOne({ isActive: true });
+        if (existingPlan) {
+            resolvedPlanId = existingPlan._id;
+            resolvedPlanTitle = resolvedPlanTitle || existingPlan.title;
+            if (isNaN(resolvedPrice) || resolvedPrice <= 0) {
+                resolvedPrice = existingPlan.price;
+            }
+        } else {
+            const defaultPlan = await SubscriptionPlan.create({
+                planType,
+                title: resolvedPlanTitle || `${planType.toUpperCase()} 30-Day Tiffin Plan`,
+                description: 'Home Cooked Meal Plan (WhatsApp / Offline)',
+                price: !isNaN(resolvedPrice) && resolvedPrice > 0 ? resolvedPrice : (planType === 'both' ? 4500 : 2400)
+            });
+            resolvedPlanId = defaultPlan._id;
+            resolvedPlanTitle = defaultPlan.title;
+            if (isNaN(resolvedPrice) || resolvedPrice <= 0) resolvedPrice = defaultPlan.price;
+        }
+    }
+
+    if (isNaN(resolvedPrice) || resolvedPrice <= 0) {
+        resolvedPrice = planType === 'both' ? 4500 : 2400;
+    }
+
+    const start = startDate ? new Date(startDate) : new Date();
+    start.setHours(0, 0, 0, 0);
+
+    const dur = Math.max(1, Number(duration) || 30);
+    const end = new Date(start);
+    end.setDate(start.getDate() + dur - 1);
+    end.setHours(23, 59, 59, 999);
+
+    let matchedUserId = null;
+    const cleanMobile = mobileNumber.replace(/\D/g, '').slice(-10);
+    if (cleanMobile.length === 10) {
+        const existingUser = await User.findOne({
+            $or: [
+                { mobileNumber: cleanMobile },
+                { mobileNumber: `+91${cleanMobile}` },
+                { phone: cleanMobile },
+                { phone: `+91${cleanMobile}` }
+            ]
+        });
+        if (existingUser) matchedUserId = existingUser._id;
+    }
+
+    const notesSummary = [
+        adminNotes ? adminNotes.trim() : 'Added manually (WhatsApp / Offline Customer)',
+        paymentMethod ? `[Payment: ${paymentMethod.toUpperCase()}]` : null,
+        paymentStatus ? `[Status: ${paymentStatus.toUpperCase()}]` : null
+    ].filter(Boolean).join(' | ');
+
+    const newSubscription = await Subscription.create({
+        userId: matchedUserId,
+        customerName: customerName.trim(),
+        mobileNumber: mobileNumber.trim(),
+        deliveryAddress: {
+            street: deliveryAddress.street.trim(),
+            landmark: deliveryAddress.landmark ? deliveryAddress.landmark.trim() : '',
+            city: deliveryAddress.city ? deliveryAddress.city.trim() : 'Jaipur',
+            pincode: deliveryAddress.pincode ? String(deliveryAddress.pincode).trim() : '302001',
+            coordinates: deliveryAddress.coordinates || { lat: 26.9124, lng: 75.7873 }
+        },
+        planId: resolvedPlanId,
+        planName: resolvedPlanTitle || `Monthly ${planType} Tiffin`,
+        price: resolvedPrice,
+        planType: planType,
+        duration: dur,
+        status: 'active',
+        startDate: start,
+        endDate: end,
+        quantity: Math.max(1, Number(quantity) || 1),
+        rotiPreference: rotiPreference || 'Standard',
+        deliverySequence: Math.max(0, Number(req.body.deliverySequence) || 0),
+        adminNotes: notesSummary
+    });
+
+    // Automatically trigger idempotent daily delivery generation so today's delivery is immediately ready
+    try {
+        const { generateDailyTiffinDeliveries } = require('../services/tiffinDeliveryService');
+        await generateDailyTiffinDeliveries();
+    } catch (e) {
+        console.error('Auto delivery generation error after manual sub create:', e.message);
+    }
+
+    res.status(201).json({
+        success: true,
+        message: 'Manual subscription created & activated successfully',
+        data: newSubscription
     });
 });

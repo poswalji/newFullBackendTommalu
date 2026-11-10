@@ -144,9 +144,34 @@ const HomemadeFoodOrderSchema = new mongoose.Schema({
       'refund_completed',
       'payment_pending',
       'payment_received',
-      'payment_failed'
+      'payment_failed',
+      'assigned',
+      'accepted',
+      'picked_up',
+      'failed'
     ],
     default: 'pending'
+  },
+  
+  // Delivery Boy Assignment
+  assignedTo: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'DeliveryBoy',
+    default: null
+  },
+  area: {
+    type: String,
+    default: 'Area Not Assigned',
+    trim: true
+  },
+  assignedAt: {
+    type: Date
+  },
+  pickedUpAt: {
+    type: Date
+  },
+  failureReason: {
+    type: String
   },
   
   // Payment Information

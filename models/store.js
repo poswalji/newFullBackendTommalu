@@ -1,126 +1,33 @@
 const mongoose = require("mongoose");
 
+// ✅ Pure Thali Model: Lightweight backward-compatible Store schema
+// All fields are optional and non-blocking so the backend is never disturbed.
 const storeSchema = new mongoose.Schema({
   ownerId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: "User",
-    required: true
+    required: false
   },
   storeName: {
     type: String,
-    required: true,
-    trim: true
+    default: "Tommalu Homemade Kitchen"
   },
   address: {
     type: String,
-    required: true
+    default: "Jaipur, Rajasthan"
   },
-
-  // ✅ Location Coordinates for delivery calculation
-  location: {
-    type: {
-      type: String,
-      enum: ['Point']
-      // No default - only set if coordinates are provided
-    },
-    coordinates: {
-      type: [Number], // [longitude, latitude]
-      // No default - only set if provided
-      index: '2dsphere'
-    }
-    // Location is optional - only set if both type and coordinates are provided
-  },
-
   phone: {
     type: String,
-    required: true,
-    match: [/^\d{10}$/, 'Please enter a valid 10-digit phone number']
+    default: "9358992352"
   },
-
-
-
-
-  // ✅ Enhanced Category System
   category: {
     type: String,
-    enum: [
-      "Restaurant",
-      "Grocery Store",
-      "Bakery",
-      "Pharmacy",
-      "Vegetable & Fruits",
-      "Meat & Fish",
-      "Dairy",
-      "Homemade Food",
-      "Other"
-    ],
-    required: true,
-    default: "Restaurant"
+    default: "Homemade Food"
   },
-
-  // ✅ Store Images
-  storeImages: [{
-    type: String, // URL of images
-  }],
-
-  // ✅ Store Basic Info
-  description: {
-    type: String,
-    maxlength: 500
+  isActive: {
+    type: Boolean,
+    default: true
   },
-
-
-  minOrder: {
-    type: Number,
-    default: 49,
-    min: 0
-  },
-  // ✅ Delivery charge set by admin (default 30, can be edited by admin only)
-  deliveryFee: {
-    type: Number,
-    default: 30,
-    min: 0
-  },
-
-  // ✅ Store Timing
-  openingTime: {
-    type: String,
-    default: "09:00"
-  },
-  closingTime: {
-    type: String,
-    default: "22:00"
-  },
-
-  // ✅ Enhanced Rating System
-  rating: {
-    type: Number,
-    default: 4.2,
-    min: 0,
-    max: 5
-  },
-  totalReviews: {
-    type: Number,
-    default: 0
-  },
-  reviews: [{
-    userId: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
-    rating: { type: Number, min: 1, max: 5 },
-    comment: String,
-    createdAt: { type: Date, default: Date.now }
-  }],
-
-  // ✅ Order Tracking
-  timesOrdered: {
-    type: Number,
-    default: 0
-  },
-  totalEarnings: {
-    type: Number,
-    default: 0
-  },
-
-  // ✅ Store Status
   isOpen: {
     type: Boolean,
     default: true
@@ -129,85 +36,13 @@ const storeSchema = new mongoose.Schema({
     type: Boolean,
     default: true
   },
-
-  // ✅ License Verification Status (Internal)
-  isVerified: {
-    type: Boolean,
-    default: false
-  },
-  verificationNotes: { // Admin can add notes for verification
-    type: String
-  },
-
-  // ✅ Store lifecycle status for admin verification & moderation
-  status: {
-    type: String,
-    enum: [
-      'draft',
-      'submitted',
-      'pendingApproval',
-      'approved',
-      'active',
-      'rejected',
-      'suspended'
-    ],
-    default: 'draft'
-  },
-  rejectionReason: { type: String },
-
-  // ✅ Commission rate set by admin (percentage 0-100)
-  commissionRate: {
+  deliveryFee: {
     type: Number,
-    min: 0,
-    max: 100,
-    default: 10
+    default: 30
   }
-
 }, {
-  timestamps: true
+  timestamps: true,
+  strict: false
 });
 
-// ✅ Index for better performance
-storeSchema.index({ ownerId: 1 });
-storeSchema.index({ location: '2dsphere' });
-storeSchema.index({ category: 1, isOpen: 1, available: 1 });
-
-// ✅ Virtual for average rating calculation
-storeSchema.virtual('averageRating').get(function () {
-  if (this.reviews?.length === 0) return 0;
-  const sum = this.reviews?.reduce((acc, review) => acc + review.rating, 0);
-  return (sum / this.reviews?.length).toFixed(1);
-});
-
-// ✅ Method to check if store is currently open
-storeSchema.methods.isCurrentlyOpen = function () {
-  if (!this.isOpen || !this.available) return false;
-
-  const now = new Date();
-  const currentTime = now.getHours().toString().padStart(2, '0') + ':' +
-    now.getMinutes().toString().padStart(2, '0');
-
-  return currentTime >= this.openingTime && currentTime <= this.closingTime;
-};
-
-
-
-
-// ✅ Virtual populate for menu items
-storeSchema.virtual("menu", {
-  ref: "MenuItem",
-  localField: "_id",
-  foreignField: "storeId"
-});
-
-// ✅ Virtual populate for orders
-storeSchema.virtual("orders", {
-  ref: "Order",
-  localField: "_id",
-  foreignField: "storeId"
-});
-
-storeSchema.set("toObject", { virtuals: true });
-storeSchema.set("toJSON", { virtuals: true });
-
-module.exports = mongoose.model("Store", storeSchema);
+module.exports = mongoose.models.Store || mongoose.model("Store", storeSchema);
