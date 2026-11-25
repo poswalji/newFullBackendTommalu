@@ -214,6 +214,8 @@ exports.sendAdminPushNotification = async (title, body, dataPayload = {}) => {
       stringifiedData[k] = String(dataPayload[k] ?? '');
     });
 
+    const collapseTag = stringifiedData.orderId ? `order-${stringifiedData.orderId}` : (stringifiedData.type || 'tommalu-admin-alert');
+
     const message = {
       notification: {
         title: title,
@@ -221,6 +223,26 @@ exports.sendAdminPushNotification = async (title, body, dataPayload = {}) => {
       },
       data: stringifiedData,
       tokens: tokens,
+      webpush: {
+        notification: {
+          title: title,
+          body: body,
+          icon: '/icons/icon-192x192.png',
+          badge: '/icons/icon-192x192.png',
+          tag: collapseTag,
+          renotify: false
+        },
+        fcmOptions: {
+          link: stringifiedData.url || '/admin/orders'
+        }
+      },
+      android: {
+        notification: {
+          tag: collapseTag,
+          channelId: 'admin_orders',
+          priority: 'high'
+        }
+      }
     };
 
     const response = await adminInst.messaging().sendEachForMulticast(message);
@@ -282,6 +304,8 @@ exports.sendUserPushNotification = async (userId, title, body, dataPayload = {})
       stringifiedData[k] = String(dataPayload[k]);
     });
 
+    const collapseTag = stringifiedData.orderId ? `order-${stringifiedData.orderId}` : (stringifiedData.type || 'tommalu-user-alert');
+
     const message = {
       notification: {
         title: title,
@@ -289,6 +313,26 @@ exports.sendUserPushNotification = async (userId, title, body, dataPayload = {})
       },
       data: stringifiedData,
       tokens: tokens,
+      webpush: {
+        notification: {
+          title: title,
+          body: body,
+          icon: '/icons/icon-192x192.png',
+          badge: '/icons/icon-192x192.png',
+          tag: collapseTag,
+          renotify: false
+        },
+        fcmOptions: {
+          link: stringifiedData.url || '/customer/orders'
+        }
+      },
+      android: {
+        notification: {
+          tag: collapseTag,
+          channelId: 'customer_orders',
+          priority: 'high'
+        }
+      }
     };
 
     const response = await adminInst.messaging().sendEachForMulticast(message);

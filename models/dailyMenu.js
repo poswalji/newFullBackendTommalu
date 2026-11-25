@@ -37,7 +37,7 @@ const dailyMenuSchema = new mongoose.Schema({
             default: []
         },
         availableRotis: [{
-            type: { type: String, required: true }, // e.g., 'Wheat', 'Bajra'
+            type: { type: String, required: false, default: 'Ghee Roti' }, // e.g., 'Wheat', 'Bajra'
             priceExtra: { type: Number, default: 0 },
             isDefault: { type: Boolean, default: false }
         }],
@@ -66,7 +66,7 @@ const dailyMenuSchema = new mongoose.Schema({
             name: { type: String, default: 'Desi Special Thali' },
             description: { type: String, default: 'Rich meal with extra roti, raita & garlic chutney' },
             price: { type: Number, default: 119 },
-            isAvailable: { type: Boolean, default: true },
+            isAvailable: { type: Boolean, default: false },
             image: { type: String, default: '/thali-desi.jpg' },
             uniqueItems: {
                 type: [String],
@@ -81,7 +81,7 @@ const dailyMenuSchema = new mongoose.Schema({
             name: { type: String, default: 'Paneer Special Thali' },
             description: { type: String, default: 'Premium royal feast with rich paneer delicacy & sweet' },
             price: { type: Number, default: 199 },
-            isAvailable: { type: Boolean, default: true },
+            isAvailable: { type: Boolean, default: false },
             image: { type: String, default: '/thali-paneer.jpg' },
             uniqueItems: {
                 type: [String],

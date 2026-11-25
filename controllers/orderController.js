@@ -592,11 +592,11 @@ exports.updateOrderStatus = asyncHandler(async (req, res, next) => {
             updatedOrder.deliveredTime = new Date();
             await updatedOrder.save();
 
-            // ✅ Grant +10 loyalty tokens to customer
+            // ✅ Grant +50 loyalty tokens (₹5 cashback) to customer
             const customerId = updatedOrder.userId?._id || updatedOrder.userId;
             if (customerId) {
                 await User.findByIdAndUpdate(customerId, {
-                    $inc: { tokens: 10, unseenTokenRewards: 10 }
+                    $inc: { tokens: 50, unseenTokenRewards: 50 }
                 });
             }
 
@@ -1242,11 +1242,11 @@ exports.updateOrderStatusAdmin = asyncHandler(async (req, res, next) => {
             updated.deliveredTime = new Date();
             await updated.save();
 
-            // ✅ Grant +10 loyalty tokens to customer
+            // ✅ Grant +50 loyalty tokens (₹5 cashback) to customer
             const customerId = updated.userId?._id || updated.userId;
             if (customerId) {
                 await User.findByIdAndUpdate(customerId, {
-                    $inc: { tokens: 10, unseenTokenRewards: 10 }
+                    $inc: { tokens: 50, unseenTokenRewards: 50 }
                 });
             }
 
@@ -1374,7 +1374,7 @@ exports.getDeliveryOrders = asyncHandler(async (req, res, next) => {
             assignedTo: order.assignedTo,
             area: order.area && order.area !== 'other' ? order.area : (order.deliveryAddress?.city || 'Home Delivery'),
             createdAt: order.createdAt,
-            specialInstructions: isHomemade ? (order.metadata?.orderedItems || '') : (order.specialInstructions || ''),
+            specialInstructions: isHomemade ? (order.metadata?.specialInstructions || order.notes || order.metadata?.orderedItems || '') : (order.specialInstructions || order.notes || ''),
             source: order.source || 'website',
             isSubscription: false,
             deliverySequence: order.deliverySequence || 0,

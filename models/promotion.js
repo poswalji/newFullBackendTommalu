@@ -242,7 +242,7 @@ promotionSchema.methods.apply = function(userId, orderId, orderAmount, discount)
 };
 
 // Static method to find valid promotion by code
-promotionSchema.statics.findValidByCode = async function(code, userId, orderAmount, storeId) {
+promotionSchema.statics.findValidByCode = async function(code, userId, orderAmount, storeId, phone) {
   const promotion = await this.findOne({ code: code.toUpperCase(), isActive: true });
   
   if (!promotion) {
@@ -252,6 +252,29 @@ promotionSchema.statics.findValidByCode = async function(code, userId, orderAmou
   const validation = promotion.isValid(userId, orderAmount, storeId);
   if (!validation.valid) {
     return { promotion, reason: validation.reason };
+  }
+
+  // ✅ Check first order restriction for FIRST20 or targetUsers === 'new_users'
+  if (promotion.targetUsers === 'new_users' || promotion.code === 'FIRST20') {
+    const Order = mongoose.models.Order || require('./orderSchema');
+    const conditions = [];
+    if (userId) conditions.push({ userId });
+    if (phone) {
+      conditions.push({ customerPhone: phone });
+      conditions.push({ 'deliveryAddress.phone': phone });
+    }
+
+    if (conditions.length === 0) {
+      return { promotion, reason: 'FIRST20 offer is only valid on your first order. Please log in or provide your phone number.' };
+    }
+
+    const orderCount = await Order.countDocuments({
+      $or: conditions,
+      status: { $in: ['Pending', 'Confirmed', 'Delivered', 'OutForDelivery', 'Preparing', 'ReadyForPickup'] }
+    });
+    if (orderCount > 0) {
+      return { promotion, reason: 'FIRST20 offer is only valid on your first order' };
+    }
   }
   
   return { promotion, reason: null };

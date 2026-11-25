@@ -117,7 +117,7 @@ const userSchema = new mongoose.Schema({
   // ✅ Token System for Rewards/Loyalty
   tokens: {
     type: Number,
-    default: 200 // Initial bonus for all users
+    default: 0 // Initial balance for new users is 0
   },
   
   // ✅ Unseen tokens rewarded after delivery

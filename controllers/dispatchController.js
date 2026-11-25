@@ -113,7 +113,7 @@ exports.getUnifiedDispatch = asyncHandler(async (req, res, next) => {
         rawStatus: o.status || 'Pending',
         items: itemsSummary,
         quantity: itemsSummary.reduce((sum, item) => sum + (item.quantity || 1), 0),
-        specialInstructions: o.metadata?.orderedItems || o.specialInstructions || '',
+        specialInstructions: o.metadata?.specialInstructions || o.notes || o.metadata?.orderedItems || o.specialInstructions || '',
         createdAt: o.createdAt,
         deliveryDate: selectedDateString,
         failureReason: o.failureReason || '',

@@ -17,7 +17,9 @@ exports.createNotification = async ({
   type = 'general',
   relatedId = null,
   relatedModel = null,
-  metadata = {}
+  metadata = {},
+  skipPush = false,
+  skipRealtime = false
 }) => {
   try {
     // Create notification in database
@@ -35,35 +37,39 @@ exports.createNotification = async ({
     await notification.populate('userId', 'name email role fcmTokens fcmToken');
 
     // Emit real-time notification via Firebase Realtime Database
-    try {
-      const userRoomId = userId?._id?.toString() || userId?.toString() || userId;
-      writeNotification(userRoomId, {
-        id: notification._id.toString(),
-        title: notification.title,
-        message: notification.message,
-        type: notification.type,
-        relatedId: notification.relatedId ? notification.relatedId.toString() : null,
-        read: notification.read,
-        createdAt: notification.createdAt.toISOString()
-      });
-    } catch (firebaseError) {
-      console.warn('Firebase emit failed:', firebaseError.message);
+    if (!skipRealtime) {
+      try {
+        const userRoomId = userId?._id?.toString() || userId?.toString() || userId;
+        writeNotification(userRoomId, {
+          id: notification._id.toString(),
+          title: notification.title,
+          message: notification.message,
+          type: notification.type,
+          relatedId: notification.relatedId ? notification.relatedId.toString() : null,
+          read: notification.read,
+          createdAt: notification.createdAt.toISOString()
+        });
+      } catch (firebaseError) {
+        console.warn('Firebase emit failed:', firebaseError.message);
+      }
     }
 
-    // ✅ FCM Push Notification
-    try {
-      await sendUserPushNotification(
-        userId,
-        notification.title,
-        notification.message,
-        {
-          type: notification.type || 'general',
-          relatedId: notification.relatedId ? notification.relatedId.toString() : '',
-          url: `/customer/orders`
-        }
-      );
-    } catch (fcmError) {
-      console.warn('FCM Push Notification failed:', fcmError.message);
+    // ✅ FCM Push Notification (skip if caller handles unified admin push)
+    if (!skipPush) {
+      try {
+        await sendUserPushNotification(
+          userId,
+          notification.title,
+          notification.message,
+          {
+            type: notification.type || 'general',
+            relatedId: notification.relatedId ? notification.relatedId.toString() : '',
+            url: `/customer/orders`
+          }
+        );
+      } catch (fcmError) {
+        console.warn('FCM Push Notification failed:', fcmError.message);
+      }
     }
 
     info('Notification created', {
@@ -367,7 +373,9 @@ exports.notifyAdminNewOrder = async (order) => {
           finalPrice: order.finalPrice,
           storeId: order.storeId,
           userId: order.userId
-        }
+        },
+        skipPush: true,
+        skipRealtime: true
       })
     );
 
@@ -387,7 +395,6 @@ exports.notifyAdminNewOrder = async (order) => {
         createdAt: order.createdAt ? order.createdAt.toISOString() : new Date().toISOString()
       };
       emitToAdmin('new_order', adminOrderPayload);
-      emitToAdmin('NEW_ORDER', adminOrderPayload);
 
       sendAdminPushNotification(
         '🔔 New Order Placed!',

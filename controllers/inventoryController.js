@@ -748,14 +748,14 @@ exports.getMenuAvailability = asyncHandler(async (req, res, next) => {
     });
 
     // B. Desi Special Thali (₹119)
-    const desi = todayMenu.thalis?.desiSpecial || { name: 'Desi Special Thali', price: 119, isAvailable: true };
+    const desi = todayMenu.thalis?.desiSpecial || { name: 'Desi Special Thali', price: 119, isAvailable: false };
     unifiedDishes.push({
       id: `${todayMenu._id}_thali_desiSpecial`,
       name: desi.name || 'Desi Special Thali',
       category: 'Desi Ghee & Chawal Thali',
       price: desi.price || 119,
-      isAvailable: desi.isAvailable !== false,
-      inStock: desi.isAvailable !== false,
+      isAvailable: Boolean(desi.isAvailable),
+      inStock: Boolean(desi.isAvailable),
       stockQuantity: 'Daily Fresh Thali',
       foodType: 'veg',
       sourceType: 'daily_thali',
@@ -764,14 +764,14 @@ exports.getMenuAvailability = asyncHandler(async (req, res, next) => {
     });
 
     // C. Paneer Special Thali (₹199)
-    const paneer = todayMenu.thalis?.paneerSpecial || { name: 'Paneer Special Thali', price: 199, isAvailable: true };
+    const paneer = todayMenu.thalis?.paneerSpecial || { name: 'Paneer Special Thali', price: 199, isAvailable: false };
     unifiedDishes.push({
       id: `${todayMenu._id}_thali_paneerSpecial`,
       name: paneer.name || 'Paneer Special Thali',
       category: 'Executive Paneer Meal',
       price: paneer.price || 199,
-      isAvailable: paneer.isAvailable !== false,
-      inStock: paneer.isAvailable !== false,
+      isAvailable: Boolean(paneer.isAvailable),
+      inStock: Boolean(paneer.isAvailable),
       stockQuantity: 'Daily Fresh Thali',
       foodType: 'veg',
       sourceType: 'daily_thali',

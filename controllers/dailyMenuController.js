@@ -145,16 +145,16 @@ exports.getTodayMenu = catchAsync(async (req, res, next) => {
                 isOpen: isLunchOpen,
                 deliveryTime: "1:00–2:00 PM",
                 deliveryCharge: lunchDeliveryCharge,
-                message: isLunchOpen 
-                    ? (lunchDeliveryCharge > 0 ? "Orders Open (₹30 Delivery)" : "Preorders Open (Free Delivery)") 
+                message: isLunchOpen
+                    ? (lunchDeliveryCharge > 0 ? "Orders Open (₹30 Delivery)" : "Preorders Open (Free Delivery)")
                     : "Preorders Closed"
             },
             dinner: {
                 isOpen: isDinnerOpen,
                 deliveryTime: "7:00–8:00 PM",
                 deliveryCharge: dinnerDeliveryCharge,
-                message: isDinnerOpen 
-                    ? (dinnerDeliveryCharge > 0 ? "Orders Open (₹30 Delivery)" : "Preorders Open (Free Delivery)") 
+                message: isDinnerOpen
+                    ? (dinnerDeliveryCharge > 0 ? "Orders Open (₹30 Delivery)" : "Preorders Open (Free Delivery)")
                     : "Preorders Closed"
             }
         },
@@ -205,8 +205,8 @@ exports.getTodayMenu = catchAsync(async (req, res, next) => {
             sm.salad ? cleanDishName(sm.salad) : null
         ].filter(Boolean);
 
-        const dinnerIncludes = sundayComponents.length > 0 
-            ? sundayComponents 
+        const dinnerIncludes = sundayComponents.length > 0
+            ? sundayComponents
             : ["Special Preparation", "Dessert", "Accompaniments"];
 
         responseData.product = {
@@ -338,7 +338,7 @@ exports.getTodayMenu = catchAsync(async (req, res, next) => {
             name: "Desi Special Thali",
             description: menu.thalis?.desiSpecial?.description || "Rich meal with extra roti, raita & garlic chutney",
             price: desiPrice,
-            isAvailable: menu.thalis?.desiSpecial?.isAvailable !== false,
+            isAvailable: Boolean(menu.thalis?.desiSpecial?.isAvailable),
             image: menu.thalis?.desiSpecial?.image || "/thali-desi.jpg",
             badge: "Desi Ghee & Raita",
             uniqueItems: menu.thalis?.desiSpecial?.uniqueItems || ["Boondi Raita", "Lahsun Chutney"],
@@ -349,7 +349,7 @@ exports.getTodayMenu = catchAsync(async (req, res, next) => {
             name: "Paneer Special Thali",
             description: menu.thalis?.paneerSpecial?.description || "Premium royal feast with rich paneer delicacy & sweet",
             price: paneerPrice,
-            isAvailable: menu.thalis?.paneerSpecial?.isAvailable !== false,
+            isAvailable: Boolean(menu.thalis?.paneerSpecial?.isAvailable),
             image: menu.thalis?.paneerSpecial?.image || "/thali-paneer.jpg",
             badge: "Royal Paneer Feast",
             uniqueItems: menu.thalis?.paneerSpecial?.uniqueItems || ["Boondi Raita", "1 Gulab Jamun"],
@@ -397,7 +397,7 @@ exports.getTodayMenu = catchAsync(async (req, res, next) => {
 // 2. Admin Update Menu
 exports.updateMenu = catchAsync(async (req, res, next) => {
     // Allow updating future dates
-    const targetDate = req.body.date || getTodayDateString();
+    const targetDate = String(req.body.date || getTodayDateString()).trim();
     let menu = await DailyMenu.findOne({ date: targetDate });
 
     // Auto-create if not exists (for future dates)
@@ -420,21 +420,30 @@ exports.updateMenu = catchAsync(async (req, res, next) => {
         let lunchItems = ['4 Roti', 'Rice', 'Salad', 'Dal or Lahsun Chutney', 'Chach'];
         let dinnerItems = ['4 Roti', 'Rice', 'Salad', 'Dal or Lahsun Chutney'];
 
-        menu = await DailyMenu.create({
-            date: targetDate,
-            dayOfWeek: dayName,
-            weekdayMenu: {
-                lunchSabji: lunchSabji,
-                dinnerSabji: dinnerSabji,
-                lunchItems: lunchItems,
-                dinnerItems: dinnerItems
-            }
-        });
+        try {
+            menu = await DailyMenu.create({
+                date: targetDate,
+                dayOfWeek: dayName,
+                weekdayMenu: {
+                    lunchSabji: lunchSabji,
+                    dinnerSabji: dinnerSabji,
+                    lunchItems: lunchItems,
+                    dinnerItems: dinnerItems
+                }
+            });
+        } catch (createErr) {
+            menu = await DailyMenu.findOne({ date: targetDate });
+        }
     }
 
     if (!menu) {
         return next(new AppError('Daily menu not initialized', 404));
     }
+
+    if (!menu.weekdayMenu) menu.weekdayMenu = {};
+    if (!menu.thalis) menu.thalis = {};
+    if (!menu.sundayMenu) menu.sundayMenu = {};
+    if (!menu.stats) menu.stats = { lunchOrders: 0, dinnerOrders: 0, revenue: 0 };
 
     const {
         lunchSabji,
@@ -521,9 +530,9 @@ exports.updateMenu = catchAsync(async (req, res, next) => {
         menu.sundayMenu.isConfigured = Boolean(isSundayConfigured);
     } else if (
         menu.sundayMenu.parathaTypes ||
-        menu.sundayMenu.specialItemName || 
-        menu.sundayMenu.specialSabzi || 
-        menu.sundayMenu.dal || 
+        menu.sundayMenu.specialItemName ||
+        menu.sundayMenu.specialSabzi ||
+        menu.sundayMenu.dal ||
         (menu.sundayMenu.price > 0 && menu.sundayMenu.rotiPuri)
     ) {
         menu.sundayMenu.isConfigured = true;
@@ -533,8 +542,8 @@ exports.updateMenu = catchAsync(async (req, res, next) => {
     if (!menu.thalis) {
         menu.thalis = {
             regular: { name: 'Regular Thali', price: 99, isAvailable: true, items: ['1 Seasonal Sabji', '4 Roti, Dal', 'Rice', 'Salad'] },
-            desiSpecial: { name: 'Desi Special Thali', price: 119, isAvailable: true, items: ['1 Seasonal Sabji', 'Dal', '6 Ghee Roti / Chawal', 'Boondi Raita', 'Lahsun Chutney', 'Salad'] },
-            paneerSpecial: { name: 'Paneer Special Thali', price: 199, isAvailable: true, items: ['1 Paneer Sabji', 'Dal', '4 Ghee Roti', 'Jeera Rice', 'Boondi Raita', 'Salad', '1 Gulab Jamun'] }
+            desiSpecial: { name: 'Desi Special Thali', price: 119, isAvailable: false, items: ['1 Seasonal Sabji', 'Dal', '6 Ghee Roti / Chawal', 'Boondi Raita', 'Lahsun Chutney', 'Salad'] },
+            paneerSpecial: { name: 'Paneer Special Thali', price: 199, isAvailable: false, items: ['1 Paneer Sabji', 'Dal', '4 Ghee Roti', 'Jeera Rice', 'Boondi Raita', 'Salad', '1 Gulab Jamun'] }
         };
     }
 
@@ -676,6 +685,10 @@ exports.updateMenu = catchAsync(async (req, res, next) => {
         menu.isServiceOff = isServiceOff;
     }
 
+    menu.markModified('weekdayMenu');
+    menu.markModified('thalis');
+    menu.markModified('sundayMenu');
+    menu.markModified('stats');
     await menu.save();
 
     // Auto-extend subscriptions if service just turned off
@@ -693,18 +706,18 @@ exports.updateMenu = catchAsync(async (req, res, next) => {
 
             for (const sub of activeSubs) {
                 // Check if a system pause for this date already exists
-                const pauseExists = sub.pauseRequests.find(pr => 
-                    new Date(pr.date).toDateString() === targetDateObj.toDateString() && 
+                const pauseExists = sub.pauseRequests.find(pr =>
+                    new Date(pr.date).toDateString() === targetDateObj.toDateString() &&
                     pr.reason === 'Service Off by Admin'
                 );
-                
+
                 if (!pauseExists) {
                     sub.pauseRequests.push({
                         date: targetDateObj,
                         status: 'approved',
                         reason: 'Service Off by Admin'
                     });
-                    
+
                     const newEndDate = new Date(sub.endDate);
                     newEndDate.setDate(newEndDate.getDate() + 1);
                     sub.endDate = newEndDate;
@@ -726,7 +739,31 @@ exports.updateMenu = catchAsync(async (req, res, next) => {
 // 3. Place Order (Strict Rules)
 exports.placeOrder = catchAsync(async (req, res, next) => {
     const todayStr = getTodayDateString();
-    const menu = await DailyMenu.findOne({ date: todayStr });
+    let menu = await DailyMenu.findOne({ date: todayStr });
+
+    // Auto-create if not exists (Auto Reset Logic - same as getTodayMenu)
+    if (!menu) {
+        const dayName = getDayName();
+        let lunchSabji = 'Sabji';
+        let dinnerSabji = 'Sabji';
+        let lunchItems = ['4 Roti', 'Rice', 'Salad', 'Dal or Lahsun Chutney', 'Chach'];
+        let dinnerItems = ['4 Roti', 'Rice', 'Salad', 'Dal or Lahsun Chutney'];
+
+        try {
+            menu = await DailyMenu.create({
+                date: todayStr,
+                dayOfWeek: dayName,
+                weekdayMenu: {
+                    lunchSabji: lunchSabji,
+                    dinnerSabji: dinnerSabji,
+                    lunchItems: lunchItems,
+                    dinnerItems: dinnerItems
+                }
+            });
+        } catch (createErr) {
+            menu = await DailyMenu.findOne({ date: todayStr });
+        }
+    }
 
     if (!menu) return next(new AppError('Menu not open for today', 400));
 
@@ -778,7 +815,7 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
             return next(new AppError('Lunch orders are closed after 4:00 PM', 400));
         }
     } else if (slot === 'Dinner') {
-        if (menu.dayOfWeek === 'Sunday' && !menu.sundayMenu.isDinnerSlotOpen) {
+        if (menu.dayOfWeek === 'Sunday' && menu.sundayMenu?.isDinnerSlotOpen === false) {
             return next(new AppError('Dinner slot is closed for today', 400));
         }
         if (currentHour >= 23) {
@@ -819,7 +856,7 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
         thaliName = 'Desi Special Thali';
         unitPrice = menu.thalis?.desiSpecial?.price || 119;
         selectedMenuItem = refs.desiItem || refs.dailyItem;
-        if (menu.thalis?.desiSpecial && menu.thalis.desiSpecial.isAvailable === false) {
+        if (!menu.thalis?.desiSpecial?.isAvailable) {
             return next(new AppError('Desi Special Thali is currently not available', 400));
         }
     } else if (thaliTypeRaw.includes('paneer') || thaliTypeRaw === 'paneerspecial') {
@@ -827,7 +864,7 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
         thaliName = 'Paneer Special Thali';
         unitPrice = menu.thalis?.paneerSpecial?.price || 199;
         selectedMenuItem = refs.paneerItem || refs.dailyItem;
-        if (menu.thalis?.paneerSpecial && menu.thalis.paneerSpecial.isAvailable === false) {
+        if (!menu.thalis?.paneerSpecial?.isAvailable) {
             return next(new AppError('Paneer Special Thali is currently not available', 400));
         }
     } else {
@@ -870,9 +907,35 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
     let appliedPromo = null;
 
     if (promoCode) {
+        if (promoCode.trim().toUpperCase() === 'THALI30' && Number(quantity) < 3) {
+            return next(new AppError('THALI30 coupon requires at least 3 thalis in order', 400));
+        }
+
+        if (promoCode.trim().toUpperCase() === 'FIRST20') {
+            const userId = req.user ? req.user._id : null;
+            const userPhone = (mobileNumber || (req.user ? req.user.phone : '')).toString().trim();
+            const conditions = [];
+            if (userId) conditions.push({ userId });
+            if (userPhone) {
+                conditions.push({ customerPhone: userPhone });
+                conditions.push({ 'deliveryAddress.phone': userPhone });
+            }
+
+            if (conditions.length > 0) {
+                const priorOrders = await Order.countDocuments({
+                    $or: conditions,
+                    status: { $in: ['Pending', 'Confirmed', 'Delivered', 'OutForDelivery', 'Preparing', 'ReadyForPickup'] }
+                });
+                if (priorOrders > 0) {
+                    return next(new AppError('FIRST20 coupon is valid only on your first order', 400));
+                }
+            }
+        }
+
         const Promotion = require('../models/promotion');
         const userId = req.user ? req.user._id : null;
-        const promoResult = await Promotion.findValidByCode(promoCode, userId, subtotal, refs.store._id);
+        const userPhone = (mobileNumber || (req.user ? req.user.phone : '')).toString().trim();
+        const promoResult = await Promotion.findValidByCode(promoCode, userId, subtotal, refs.store._id, userPhone);
 
         if (promoResult.promotion && !promoResult.reason) {
             appliedPromo = promoResult.promotion;
@@ -893,10 +956,10 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
     if (req.user) {
         userDoc = await User.findById(req.user._id);
         if (userDoc) {
-            // ✅ If tokens field is not yet initialized, give the one-time 200 bonus and save it
+            // ✅ If tokens field is not yet initialized, set to 0
             if (userDoc.tokens === null || userDoc.tokens === undefined) {
-                userDoc.tokens = 200;
-                await userDoc.save({ validateBeforeSave: false }); // Save the initial grant immediately
+                userDoc.tokens = 0;
+                await userDoc.save({ validateBeforeSave: false });
             }
 
             let availableTokens = userDoc.tokens; // Always use the real DB value
@@ -953,9 +1016,14 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
         console.error("Error auto-assigning delivery boy:", err);
     }
 
+    // Special Instructions / Kitchen Note
+    const specialInstructions = (req.body.specialInstructions || req.body.cookingInstructions || req.body.notes || '').toString().trim();
+
     // Create Order
     const order = await Order.create({
         userId: req.user ? req.user._id : new mongoose.Types.ObjectId(), // Valid ID placeholder
+        customerName: customerName,
+        customerPhone: mobileNumber,
         storeId: refs.store._id,
         deliveryAddress: {
             street: `${customAddress}, ${area}`,
@@ -971,7 +1039,7 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
                 quantity: quantity,
                 itemPrice: unitPrice,
             },
-            ...(extraRotiCount > 0 && !isSundayDinner ? [{
+            ...(extraRotiCount > 0 && !isSunday ? [{
                 menuItemId: selectedMenuItem._id,
                 itemName: `Extra Roti (${extraRotiCount})`,
                 quantity: extraRotiCount,
@@ -987,7 +1055,9 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
         paymentMethod: req.body.paymentMethod || 'cash_on_delivery',
         status: req.body.paymentMethod === 'online' ? 'Confirmed' : 'Pending',
         assignedTo, // ✅ Auto-assign delivery boy
+        notes: specialInstructions,
         metadata: {
+            specialInstructions: specialInstructions,
             thaliType: thaliType,
             thaliName: thaliName,
             thaliUnitPrice: unitPrice,
@@ -1041,9 +1111,13 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
     }
 
     // Update Stats
-    if (slot === 'Lunch') menu.stats.lunchOrders += quantity;
-    if (slot === 'Dinner') menu.stats.dinnerOrders += quantity;
-    menu.stats.revenue += finalPrice;
+    if (!menu.stats) {
+        menu.stats = { lunchOrders: 0, dinnerOrders: 0, revenue: 0 };
+    }
+    if (slot === 'Lunch') menu.stats.lunchOrders = (menu.stats.lunchOrders || 0) + quantity;
+    if (slot === 'Dinner') menu.stats.dinnerOrders = (menu.stats.dinnerOrders || 0) + quantity;
+    menu.stats.revenue = (menu.stats.revenue || 0) + finalPrice;
+    menu.markModified('stats');
     await menu.save();
 
     if (appliedPromo) {
@@ -1067,7 +1141,9 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
                 city: 'Jaipur',
                 pincode: '303002'
             },
-            specialInstructions: `${slot === 'Lunch' ? 'Lunch Slot' : 'Dinner Slot'}${deliveryCharge > 0 ? ` (Delivery Charge: ₹${deliveryCharge})` : ' (Free Delivery)'}`
+            specialInstructions: specialInstructions
+                ? `${specialInstructions} | ${slot === 'Lunch' ? 'Lunch Slot' : 'Dinner Slot'}${deliveryCharge > 0 ? ` (Delivery Fee: ₹${deliveryCharge})` : ' (Free Delivery)'}`
+                : `${slot === 'Lunch' ? 'Lunch Slot' : 'Dinner Slot'}${deliveryCharge > 0 ? ` (Delivery Charge: ₹${deliveryCharge})` : ' (Free Delivery)'}`
         });
         console.log('✅ Homemade food order email sent to admin:', adminEmail);
     } catch (emailErr) {
@@ -1085,7 +1161,7 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
                 status: 'pending',
                 finalAmount: finalPrice
             }).then(() => console.log('✅ Homemade food order confirmation email sent to customer:', customerEmail))
-              .catch(err => console.error("Failed to send customer order confirmation email:", err.message));
+                .catch(err => console.error("Failed to send customer order confirmation email:", err.message));
         }
     } catch (custEmailErr) {
         console.error("Error in customer order confirmation email block:", custEmailErr.message);
@@ -1097,7 +1173,7 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
         try {
             const firebase = require('../utils/firebase');
             const notificationService = require('../services/notificationService');
-            
+
             const isOnline = req.body.paymentMethod === 'online';
             const orderNumber = order._id.toString().slice(-6).toUpperCase();
             const orderPayload = {
@@ -1176,12 +1252,12 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
 
             // Create in-app Notification in DB so it shows in Admin Bell Icon list
             try {
-                const adminUsers = await User.find({ 
-                    role: { $in: ['admin', 'superAdmin', 'storeOwner'] } 
+                const adminUsers = await User.find({
+                    role: { $in: ['admin', 'superAdmin', 'storeOwner'] }
                 }).select('_id');
 
                 if (adminUsers.length > 0) {
-                    const adminNotifPromises = adminUsers.map(adminUser => 
+                    const adminNotifPromises = adminUsers.map(adminUser =>
                         notificationService.createNotification({
                             userId: adminUser._id,
                             title: adminTitle,
@@ -1196,7 +1272,9 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
                                 area: area,
                                 customerName: customerName,
                                 url: '/admin/orders'
-                            }
+                            },
+                            skipPush: true, // Unified admin push is sent once below
+                            skipRealtime: true // Unified RTDB alert is emitted once below to role:admin
                         }).catch(err => console.warn('Admin DB notification warning:', err.message))
                     );
                     await Promise.allSettled(adminNotifPromises);
@@ -1205,8 +1283,7 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
                 console.warn('Admin DB notification creation warning:', adminDbErr.message);
             }
 
-            // Realtime DB & FCM Push to Admin
-            firebase.emitToAdmin('NEW_ORDER', orderPayload);
+            // Realtime DB & FCM Push to Admin (Single event to prevent duplicate alerts)
             firebase.emitToAdmin('new_order', orderPayload);
 
             await firebase.sendAdminPushNotification(adminTitle, adminBody, {
@@ -1297,11 +1374,11 @@ exports.getDashboardStats = catchAsync(async (req, res, next) => {
     const dailyOrdersCount = todaysOrders.length;
     const totalDeliveries = dailyOrdersCount + tiffinDeliveriesCount;
 
-    const unassignedDeliveries = 
-        todaysOrders.filter(o => !o.assignedTo).length + 
+    const unassignedDeliveries =
+        todaysOrders.filter(o => !o.assignedTo).length +
         tiffinsToday.filter(t => !t.assignedTo).length;
 
-    const completedDeliveries = 
+    const completedDeliveries =
         todaysOrders.filter(o => (o.status || '').toLowerCase() === 'delivered').length +
         tiffinsToday.filter(t => (t.status || '').toLowerCase() === 'delivered').length;
 
@@ -1364,7 +1441,7 @@ exports.confirmOrder = catchAsync(async (req, res, next) => {
                 status: 'confirmed',
                 finalAmount: order.finalPrice
             }).then(() => console.log('✅ Confirmation email sent to customer:', customerEmail))
-              .catch(err => console.error('Failed to send confirmation email:', err.message));
+                .catch(err => console.error('Failed to send confirmation email:', err.message));
         }
 
         // Notify customer on phone (FCM) and web (Firebase RTDB)
@@ -1500,7 +1577,7 @@ exports.getAllOrders = catchAsync(async (req, res, next) => {
         } else if (mealType.toLowerCase() === 'dinner') {
             homemadeFilter.preferredDeliverySlot = { $in: ['evening'] };
         }
-        
+
         // New order uses timeSlot or metadata.mealType
         const mealRegex = new RegExp(`^${mealType}$`, 'i');
         // Because of $or already used in Area filter, we should use $and to combine them if needed
@@ -1647,13 +1724,13 @@ exports.updateOrderStatus = catchAsync(async (req, res, next) => {
     // Re-normalize for comparison inside the function
     const normalizedStatus = status.toUpperCase();
 
-    // ✅ Special handling: When order is Delivered, grant +10 loyalty tokens to customer
+    // ✅ Special handling: When order is Delivered, grant +50 loyalty tokens (₹5 cashback) to customer
     if (normalizedStatus === 'DELIVERED') {
         try {
             const customerId = source === 'new' ? order.userId : (order.userId || order.customerId); // Depending on legacy/new schema
             if (customerId) {
                 await User.findByIdAndUpdate(customerId, {
-                    $inc: { tokens: 10, unseenTokenRewards: 10 }
+                    $inc: { tokens: 50, unseenTokenRewards: 50 }
                 });
             }
         } catch (err) {
@@ -1690,7 +1767,7 @@ exports.updateOrderStatus = catchAsync(async (req, res, next) => {
                 status: status.toLowerCase(),
                 finalAmount: source === 'new' ? order.finalPrice : order.finalAmount
             }).then(() => console.log(`✅ Order status update email sent to customer (${customerEmail}) for status: ${status}`))
-              .catch(err => console.error('Failed to send status update email:', err.message));
+                .catch(err => console.error('Failed to send status update email:', err.message));
         }
 
         // Send Push Notification (FCM) & RTDB Notification to customer
@@ -1964,7 +2041,7 @@ exports.createManualOrder = catchAsync(async (req, res, next) => {
 
     try {
         if (notificationService && typeof notificationService.notifyNewOrder === 'function') {
-            notificationService.notifyNewOrder(newOrder).catch(() => {});
+            notificationService.notifyNewOrder(newOrder).catch(() => { });
         }
     } catch (e) {
         // Safe fail

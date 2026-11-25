@@ -61,10 +61,11 @@ exports.createPromotion = asyncHandler(async (req, res, next) => {
 
 // ✅ Validate promotion code
 exports.validatePromotion = asyncHandler(async (req, res, next) => {
-  const { code, orderAmount, storeId } = req.body;
+  const { code, orderAmount, storeId, phone } = req.body;
   const userId = req.user?._id || null;
+  const effectivePhone = (phone || req.user?.phone || '').toString().trim();
   
-  const result = await Promotion.findValidByCode(code, userId, orderAmount, storeId);
+  const result = await Promotion.findValidByCode(code, userId, orderAmount, storeId, effectivePhone);
   
   if (!result.promotion) {
     return res.status(200).json({

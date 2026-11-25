@@ -96,7 +96,7 @@ exports.listUsers = asyncHandler(async (req, res) => {
 
 // POST /api/admin/users (Create a new user directly)
 exports.createUser = asyncHandler(async (req, res, next) => {
-  const { name, email, phone, password, role = 'customer', tokens = 200, status = 'active' } = req.body;
+  const { name, email, phone, password, role = 'customer', tokens = 0, status = 'active' } = req.body;
   if (!name || !email || !password) {
     return next(new AppError('Name, email, and password are required', 400));
   }

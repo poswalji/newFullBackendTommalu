@@ -25,7 +25,7 @@ exports.getCustomer = asyncHandler(async (req, res, next) => {
             email: user.email,
             phone: user.phone,
             addresses: user.addresses || [],
-            tokens: user.tokens ?? 0, // Use actual DB value — 200 is set once at registration via schema default
+            tokens: user.tokens ?? 0, // Customer token balance (starts at 0 for new users)
             unseenTokenRewards: user.unseenTokenRewards ?? 0,
             role: user.role
         }
