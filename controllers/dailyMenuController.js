@@ -807,7 +807,9 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
         return next(new AppError('You cannot use both a coupon and tokens at the same time.', 400));
     }
 
-    if (!customAddress) {
+    if (typeof mobileNumber!=='string' || !/^\d{10}$/.test(mobileNumber.trim()))
+        return next(new AppError('Enter a 10-digit phone number',400));
+    if (typeof customAddress!=='string' || !customAddress.trim() || typeof area!=='string' || !area.trim()) {
         return next(new AppError('Detailed address is required', 400));
     }
 
@@ -911,7 +913,8 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
         customerPhone: mobileNumber,
         storeId: refs.store._id,
         deliveryAddress: {
-            street: `${customAddress}, ${area}`,
+            street: customAddress.trim().split(',').at(-1).trim().toLowerCase()===area.trim().toLowerCase()
+                ? customAddress.trim() : customAddress.trim()+', '+area.trim(),
             city: 'Jaipur',
             pincode: '303002',
             label: 'Home',

@@ -66,7 +66,7 @@ test('Express meal endpoints with real Mongo transactions and simulated Razorpay
   const date = '2026-12-29';
   await Menu.create({date,dayOfWeek:'Tuesday',thalis:{paneerSpecial:{price:199,isAvailable:true}}});
   const base = {idempotencyKey:'sample-checkout-online',customerName:'Fixture',mobileNumber:'0000000000',
-    customAddress:'Fixture',area:'Test',slot:'Lunch',quantity:2,itemsTotal:308,deliveryCharge:30,
+    customAddress:'Fixture, Test',area:'Test',slot:'Lunch',quantity:2,itemsTotal:308,deliveryCharge:30,
     expectedPaise:33800,lines:[{slot:'Lunch',thaliType:'regular',quantity:1,extraRotiCount:1},
     {slot:'Lunch',thaliType:'paneerSpecial',quantity:1}]};
   const gateway = nock('https://api.razorpay.com');
@@ -97,6 +97,8 @@ test('Express meal endpoints with real Mongo transactions and simulated Razorpay
   const replay=await post('order',finish);
   assert.equal(replay.data.orderId,done.data.orderId);
   const order=await Order.findById(done.data.orderId);
+  assert.equal(order.deliveryAddress.street,'Fixture, Test');
+  assert.equal((await User.findById(customer._id)).addresses.length,1);
   assert.equal(order.paymentStatus,'paid');
   assert.equal(order.finalPrice,338);
   assert.equal(order.items.length,3);

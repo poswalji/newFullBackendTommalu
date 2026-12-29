@@ -193,6 +193,7 @@ const OrderSchema = new mongoose.Schema({
 OrderSchema.index({ 'metadata.isHomemade': 1, createdAt: -1, _id: -1 });
 OrderSchema.index({ source: 1, createdAt: -1 });
 OrderSchema.index({ createdAt:-1 });
+OrderSchema.index({userId:1,createdAt:-1,_id:-1});
 OrderSchema.index({ area: 1, assignedTo: 1 });
 OrderSchema.index({ assignedTo: 1, createdAt: -1 });
 

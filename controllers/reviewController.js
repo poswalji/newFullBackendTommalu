@@ -1,7 +1,30 @@
 const Review = require('../models/review');
 const Order = require('../models/orderSchema');
 const Store = require('../models/store');
-const MenuItem = require('../models/menuItems');
+const validId = value => typeof value === 'string' && /^[0-9a-f]{24}$/i.test(value);
+const ratingOk = n => Number.isInteger(n) && n >= 1 && n <= 5;
+function pagination(query) {
+  return {page: Math.max(1,parseInt(query.page,10)||1),
+    limit: Math.min(100,Math.max(1,parseInt(query.limit,10)||20))};
+}
+
+// Use the purchased names. Extra portions may share the same menu item.
+function checkedItems(order, rows) {
+  if (!Array.isArray(rows)) throw new AppError('Invalid item ratings',400);
+  const names = new Map();
+  for (const item of order.items || []) {
+    const key=String(item.menuItemId);
+    if (item.menuItemId && !names.has(key)) names.set(key,item.itemName || 'Item');
+  }
+  return rows.map(row=>{
+    const key=String(row?.menuItemId);
+    if (!names.has(key) || !ratingOk(row.rating))
+      throw new AppError('Rate each purchased item only once, from 1 to 5',400);
+    const itemName=names.get(key);
+    names.delete(key);
+    return {menuItemId:key,itemName,rating:row.rating,comment:row.comment};
+  });
+}
 const asyncHandler = require('../utils/asyncHandler');
 const AppError = require('../utils/appError');
 
@@ -10,22 +33,18 @@ exports.createReview = asyncHandler(async (req, res, next) => {
   const userId = req.user._id;
   const { orderId, storeRating, storeComment, itemRatings, deliveryRating, deliveryComment } = req.body;
   
-  // Store owners, admins, and delivery boys can also leave reviews for their orders
-  // Check if order exists and belongs to user
-  const order = await Order.findById(orderId)
-    .populate('storeId')
-    .populate('items.menuItemId');
-  
+  if (!validId(orderId)) return next(new AppError('Invalid order',400));
+  const order = await Order.findById(orderId).select('userId storeId status items').lean();
   if (!order) {
     return next(new AppError('Order not found', 404));
   }
   
-  if (order.userId.toString() !== userId.toString()) {
+  if (String(order.userId) !== userId.toString()) {
     return next(new AppError('Order does not belong to you', 403));
   }
   
   // Check if order is delivered
-  if (order.status !== 'Delivered') {
+  if (order.status?.toLowerCase() !== 'delivered') {
     return next(new AppError('Can only review delivered orders', 400));
   }
   
@@ -36,32 +55,28 @@ exports.createReview = asyncHandler(async (req, res, next) => {
   }
   
   // Validate store rating
-  if (!storeRating || storeRating < 1 || storeRating > 5) {
-    return next(new AppError('Store rating must be between 1 and 5', 400));
+  if (!ratingOk(storeRating) || (deliveryRating !== undefined && !ratingOk(deliveryRating))) {
+    return next(new AppError('Ratings must be between 1 and 5', 400));
   }
   
   // Create review
+  if (!order.storeId) return next(new AppError('Order has no store',400));
   const review = await Review.create({
     orderId,
     userId,
     storeId: order.storeId._id || order.storeId,
     storeRating,
     storeComment: storeComment || undefined,
-    itemRatings: itemRatings || [],
+    itemRatings: checkedItems(order,itemRatings ?? []),
     deliveryRating: deliveryRating || undefined,
     deliveryComment: deliveryComment || undefined
+  }).catch(error=>{
+    if (error.code===11000) throw new AppError('Review already exists for this order',409);
+    throw error;
   });
-  
-  // Update store rating
-  await updateStoreRating(order.storeId._id || order.storeId);
-  
-  // Update menu item ratings if provided
-  if (itemRatings && itemRatings.length > 0) {
-    for (const itemRating of itemRatings) {
-      await updateMenuItemRating(itemRating.menuItemId, itemRating.rating);
-    }
-  }
-  
+
+  await updateStoreRating(order.storeId);
+
   res.status(201).json({
     success: true,
     message: 'Review created successfully',
@@ -85,14 +100,21 @@ exports.updateReview = asyncHandler(async (req, res, next) => {
     return next(new AppError('Not authorized to update this review', 403));
   }
   
-  if (!review.isEditable()) {
+  if (review.status !== 'active' || !review.isEditable()) {
     return next(new AppError('Review can only be edited within 24 hours', 400));
   }
   
   // Update review
-  if (storeRating) review.storeRating = storeRating;
+  if ((storeRating !== undefined && !ratingOk(storeRating)) ||
+      (deliveryRating !== undefined && !ratingOk(deliveryRating)))
+    return next(new AppError('Ratings must be between 1 and 5',400));
+  if (storeRating !== undefined) review.storeRating = storeRating;
   if (storeComment !== undefined) review.storeComment = storeComment;
-  if (itemRatings) review.itemRatings = itemRatings;
+  if (itemRatings !== undefined) {
+    const order=await Order.findOne({_id:review.orderId,userId}).select('items').lean();
+    if (!order) return next(new AppError('Order unavailable',404));
+    review.itemRatings=checkedItems(order,itemRatings);
+  }
   if (deliveryRating) review.deliveryRating = deliveryRating;
   if (deliveryComment !== undefined) review.deliveryComment = deliveryComment;
   
@@ -111,9 +133,10 @@ exports.updateReview = asyncHandler(async (req, res, next) => {
 // ✅ Get reviews for store
 exports.getStoreReviews = asyncHandler(async (req, res, next) => {
   const { storeId } = req.params;
-  const { status = 'active', page = 1, limit = 20, sortBy = 'newest' } = req.query;
+  const {page,limit}=pagination(req.query);
+  const {sortBy='newest'}=req.query;
   
-  const filter = { storeId, status };
+  const filter = { storeId, status:'active' };
   const sortOptions = {};
   
   if (sortBy === 'newest') sortOptions.createdAt = -1;
@@ -125,6 +148,7 @@ exports.getStoreReviews = asyncHandler(async (req, res, next) => {
   const skip = (Number(page) - 1) * Number(limit);
   const [reviews, total] = await Promise.all([
     Review.find(filter)
+      .select('-reportedBy -helpfulUsers -moderationNotes -moderatedBy -orderId')
       .populate('userId', 'name')
       .populate('storeResponse.respondedBy', 'name')
       .sort(sortOptions)
@@ -148,22 +172,31 @@ exports.getStoreReviews = asyncHandler(async (req, res, next) => {
 // ✅ Get user reviews
 exports.getUserReviews = asyncHandler(async (req, res, next) => {
   const userId = req.user._id;
-  const { page = 1, limit = 20 } = req.query;
+  const {page,limit}=pagination(req.query);
+  const filter={userId};
+  const {orderId}=req.query;
+  if (orderId !== undefined) {
+    if (!validId(orderId)) return next(new AppError('Invalid order',400));
+    filter.orderId=orderId;
+  }
+  const eligible=orderId ? Boolean(await Order.exists({_id:orderId,userId,
+    storeId:{$ne:null},status:{$in:['Delivered','delivered']}})) : undefined;
   
   const skip = (Number(page) - 1) * Number(limit);
   const [reviews, total] = await Promise.all([
-    Review.find({ userId })
+    Review.find(filter).select('-moderationNotes -reportedBy -helpfulUsers -moderatedBy')
       .populate('storeId', 'storeName')
       .populate('orderId', 'status finalPrice')
-      .sort({ createdAt: -1 })
+      .sort({ createdAt: -1, _id:-1 })
       .skip(skip)
       .limit(Number(limit)),
-    Review.countDocuments({ userId })
+    Review.countDocuments(filter)
   ]);
   
   res.status(200).json({
     success: true,
     data: reviews,
+    eligible,
     total,
     pagination: {
       page: Number(page),
@@ -183,14 +216,14 @@ exports.addStoreResponse = asyncHandler(async (req, res, next) => {
     return next(new AppError('Only store owners can respond to reviews', 403));
   }
   
-  const review = await Review.findById(id).populate('storeId');
+  const review = await Review.findOne({_id:id,status:'active'}).populate('storeId');
   
   if (!review) {
     return next(new AppError('Review not found', 404));
   }
   
   // Verify store ownership
-  if (review.storeId.ownerId.toString() !== ownerId.toString()) {
+  if (String(review.storeId?.ownerId) !== ownerId.toString()) {
     return next(new AppError('Not authorized to respond to this review', 403));
   }
   
@@ -215,13 +248,12 @@ exports.reportReview = asyncHandler(async (req, res, next) => {
     return next(new AppError('Invalid report reason', 400));
   }
   
-  const review = await Review.findById(id);
-  if (!review) {
-    return next(new AppError('Review not found', 404));
-  }
-  
-  await review.report(userId, reason);
-  
+  const active={_id:id,status:'active'};
+  const result=await Review.updateOne({...active,'reportedBy.userId':{$ne:userId}},
+    {$push:{reportedBy:{userId,reason,reportedAt:new Date()}}});
+  if (!result.matchedCount && !await Review.exists(active))
+    return next(new AppError('Review not found',404));
+
   res.status(200).json({
     success: true,
     message: 'Review reported successfully'
@@ -233,13 +265,13 @@ exports.markHelpful = asyncHandler(async (req, res, next) => {
   const userId = req.user._id;
   const { id } = req.params;
   
-  const review = await Review.findById(id);
-  if (!review) {
-    return next(new AppError('Review not found', 404));
-  }
-  
-  await review.markHelpful(userId);
-  
+  const active={_id:id,status:'active'};
+  await Review.updateOne({...active,helpfulUsers:{$ne:userId}},
+    {$addToSet:{helpfulUsers:userId},$inc:{helpfulCount:1}});
+  const review=await Review.findOne(active)
+    .select('-reportedBy -helpfulUsers -moderationNotes -moderatedBy -orderId');
+  if (!review) return next(new AppError('Review not found',404));
+
   res.status(200).json({
     success: true,
     message: 'Review marked as helpful',
@@ -262,7 +294,7 @@ exports.getAllReviews = asyncHandler(async (req, res, next) => {
       .populate('userId', 'name email')
       .populate('storeId', 'storeName')
       .populate('orderId', 'status')
-      .sort({ createdAt: -1 })
+      .sort({ createdAt: -1, _id:-1 })
       .skip(skip)
       .limit(Number(limit)),
     Review.countDocuments(filter)
@@ -304,11 +336,8 @@ exports.moderateReview = asyncHandler(async (req, res, next) => {
     return next(new AppError('Review not found', 404));
   }
   
-  // Update store rating if review was deleted/hidden
-  if (status === 'deleted' || status === 'hidden') {
-    await updateStoreRating(review.storeId);
-  }
-  
+  await updateStoreRating(review.storeId);
+
   res.status(200).json({
     success: true,
     message: 'Review moderated successfully',
@@ -324,16 +353,3 @@ async function updateStoreRating(storeId) {
     totalReviews: ratingData.totalReviews
   });
 }
-
-// Helper function to update menu item rating (if needed)
-async function updateMenuItemRating(menuItemId, rating) {
-  // This could be enhanced to calculate average rating for items
-  const item = await MenuItem.findById(menuItemId);
-  if (item) {
-    // Could add rating tracking to menu items
-  }
-}
-
-// All functions are already exported using exports.functionName above
-// No need for module.exports as it conflicts with the exports pattern
-

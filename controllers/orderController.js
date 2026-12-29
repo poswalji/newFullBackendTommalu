@@ -404,22 +404,13 @@ exports.getCustomerOrders = asyncHandler(async (req, res, next) => {
     // Use req.user._id instead of req.params.customerId
     const customerId = req.user._id;
 
-    const user = await User.findById(customerId).populate({
-        path: 'orders',
-        select: 'items finalPrice status createdAt deliveryAddress storeId rejectionReason cancellationReason metadata',
-        populate: {
-            path: 'storeId',
-            select: 'storeName'
-        }
-    });
-
-    if (!user) {
-        return next(new AppError('User not found', 404));
-    }
+    const orders = await Order.find({userId:customerId})
+        .select('userId items finalPrice status createdAt updatedAt deliveryAddress storeId rejectionReason cancellationReason metadata discount promoCode deliveryCharge paymentMethod paymentStatus couponDiscount tokenDiscount')
+        .populate('storeId','storeName').sort({createdAt:-1,_id:-1}).lean();
 
     res.status(200).json({
         success: true,
-        data: user.orders.map(order => ({
+        data: orders.map(order => ({
             id: order._id || order.id,
             userId: order.userId,
             storeId: order.storeId,
@@ -432,14 +423,16 @@ exports.getCustomerOrders = asyncHandler(async (req, res, next) => {
             status: order.status,
             createdAt: order.createdAt,
             updatedAt: order.updatedAt,
-            rejectionReason: order.rejectionReason,
-            cancellationReason: order.cancellationReason,
+            paymentMethod: order.paymentMethod,
+            paymentStatus: order.paymentStatus,
+            tokenDiscount: order.tokenDiscount,
+            couponDiscount: order.couponDiscount,
             rejectionReason: order.rejectionReason,
             cancellationReason: order.cancellationReason,
             storeName: order.storeId?.storeName,
             metadata: order.metadata
         })),
-        total: user.orders.length
+        total: orders.length
     });
 });
 
@@ -694,7 +687,10 @@ exports.getStoreOrders = asyncHandler(async (req, res, next) => {
             items: order.items,
             discount: order.discount,
             promoCode: order.promoCode,
-            promoCode: order.promoCode,
+            paymentMethod: order.paymentMethod,
+            paymentStatus: order.paymentStatus,
+            couponDiscount: order.couponDiscount,
+            tokenDiscount: order.tokenDiscount,
             // deliveryCharge: order.deliveryCharge, // Check this field is hidden from store owner
             finalPrice: order.finalPrice,
             deliveryAddress: order.deliveryAddress,
@@ -1151,7 +1147,10 @@ exports.getOrderById = asyncHandler(async (req, res, next) => {
             items: order.items,
             discount: order.discount,
             promoCode: order.promoCode,
-            promoCode: order.promoCode,
+            paymentMethod: order.paymentMethod,
+            paymentStatus: order.paymentStatus,
+            couponDiscount: order.couponDiscount,
+            tokenDiscount: order.tokenDiscount,
             deliveryCharge: (isStoreOwner && !isAdmin && !isOwner) ? undefined : order.deliveryCharge, // Hide from store owner only
             finalPrice: order.finalPrice,
             deliveryAddress: order.deliveryAddress,
@@ -1161,7 +1160,6 @@ exports.getOrderById = asyncHandler(async (req, res, next) => {
             createdAt: order.createdAt,
             updatedAt: order.updatedAt,
             customerName: order.userId?.name,
-            customerEmail: order.userId?.email,
             customerEmail: order.userId?.email,
             storeName: order.storeId?.storeName,
             metadata: order.metadata
@@ -1179,7 +1177,7 @@ exports.getOrderPublic = asyncHandler(async (req, res, next) => {
 
     const order = await Order.findById(orderId)
         .populate('storeId', 'storeName')
-        .select('status createdAt updatedAt finalPrice storeId items');
+        .select('status createdAt updatedAt finalPrice storeId items deliveryCharge discount');
 
     if (!order) {
         return next(new AppError('Order not found', 404));
@@ -1192,7 +1190,7 @@ exports.getOrderPublic = asyncHandler(async (req, res, next) => {
             status: order.status,
             finalPrice: order.finalPrice,
             storeName: order.storeId?.storeName,
-            storeId: order.storeId._id,
+            storeId: order.storeId?._id,
             items: order.items,
             deliveryCharge: order.deliveryCharge,
             discount: order.discount,
