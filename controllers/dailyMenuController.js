@@ -898,17 +898,8 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
             quote: { itemsTotal: subtotal, deliveryCharge, discountAmount, finalPrice } });
     }
     if (online && amount < 100) return next(new AppError('Minimum online payment is ₹1', 400));
-    // ✅ AUTO-ASSIGN DELIVERY BOY
-    let assignedTo = null;
-    try {
-        const DeliveryBoy = require('../models/deliveryBoy');
-        const activeBoy = await DeliveryBoy.findOne({ isActive: true });
-        if (activeBoy) {
-            assignedTo = activeBoy._id;
-        }
-    } catch (err) {
-        console.error("Error auto-assigning delivery boy:", err);
-    }
+    const route = await require('../services/deliveryRouting').routeOrder(
+        {street:customAddress,city:area},slot,area);
 
     // Special Instructions / Kitchen Note
     const specialInstructions = (req.body.specialInstructions || req.body.cookingInstructions || req.body.notes || '').toString().trim();
@@ -938,7 +929,7 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
         promoCode: appliedPromo ? appliedPromo.code : undefined,
         paymentMethod: req.body.paymentMethod || 'cash_on_delivery',
         status: req.body.paymentMethod === 'online' ? 'Confirmed' : 'Pending',
-        assignedTo, // ✅ Auto-assign delivery boy
+        area:route.area, assignedTo:route.assignedTo, assignedAt:route.assignedTo ? new Date() : undefined,
         notes: specialInstructions,
         metadata: {
             specialInstructions: specialInstructions,
@@ -1265,7 +1256,7 @@ exports.getDashboardStats = catchAsync(async (req, res, next) => {
     // Fetch today's tiffin deliveries (without double counting revenue)
     let tiffinsToday = [];
     try {
-        tiffinsToday = await DailyDelivery.find({ dateString: todayStr }).lean();
+        tiffinsToday = await DailyDelivery.find({ dateString: todayStr, status:{$ne:"skipped"} }).lean();
     } catch (e) {
         console.error("Error querying daily deliveries in dashboard stats:", e);
     }
@@ -1597,41 +1588,17 @@ exports.updateOrderStatus = catchAsync(async (req, res, next) => {
         return next(new AppError('No order found with that ID', 404));
     }
 
-    // Update Logic (map normalized status back to schema-specific enum)
-    order.status = mapStatusToOriginal(status, source);
-
+    if (!status) return next(new AppError('Choose an order status',400));
+    const patch = {status:mapStatusToOriginal(status,source)};
     if (req.body.assignedTo !== undefined) {
-        order.assignedTo = req.body.assignedTo ? req.body.assignedTo : null;
+        if (req.body.assignedTo && !await require('../models/deliveryBoy').exists({_id:req.body.assignedTo,isActive:true}))
+            return next(new AppError('Select an active rider',400));
+        patch.assignedTo=req.body.assignedTo || null;
     }
-
-    if (source === 'new') {
-        if (adminNotes) {
-            if (!order.metadata) order.metadata = {};
-            order.metadata.adminNotes = adminNotes;
-            order.markModified('metadata');
-        }
-    } else {
-        if (adminNotes) order.adminNotes = adminNotes;
-    }
-
-    await order.save();
-
-    // Re-normalize for comparison inside the function
+    if (adminNotes) patch[source==='new' ? 'metadata.adminNotes':'adminNotes']=adminNotes;
+    order = await require('../services/deliveryStatus')(order.constructor,order,patch);
     const normalizedStatus = status.toUpperCase();
 
-    // ✅ Special handling: When order is Delivered, grant +50 loyalty tokens (₹5 cashback) to customer
-    if (normalizedStatus === 'DELIVERED') {
-        try {
-            const customerId = source === 'new' ? order.userId : (order.userId || order.customerId); // Depending on legacy/new schema
-            if (customerId) {
-                await User.findByIdAndUpdate(customerId, {
-                    $inc: { tokens: 50, unseenTokenRewards: 50 }
-                });
-            }
-        } catch (err) {
-            console.error('Error granting tokens on delivery:', err);
-        }
-    }
     // ✅ Send Status Update Email & Push Notification to Customer
     try {
         let customerEmail = order.metadata?.customerEmail;
@@ -1912,7 +1879,7 @@ exports.createManualOrder = catchAsync(async (req, res, next) => {
             country: 'India',
             locationLink: deliveryAddress.landmark ? `Landmark: ${deliveryAddress.landmark.trim()}` : ''
         },
-        area: deliveryAddress.area || 'Jaipur Central',
+        ...await require('../services/deliveryRouting').routeOrder(deliveryAddress,resolvedMealType,deliveryAddress.area),
         items: processedItems,
         deliveryCharge: delCharge,
         discount: disc,

@@ -39,6 +39,7 @@ test('Express meal endpoints with real Mongo transactions and simulated Razorpay
     '../utils/asyncHandler': proxyquire('../utils/asyncHandler',{'./logger':{error:noop}}), '../utils/appError':proxyquire('../utils/appError',{'./logger':{warn:noop,error:noop}}),
     '../models/store':lookup, '../models/menuItems':lookup, '../models/deliveryBoy':lookup,
     '../models/dailyDeliverySchema':{find:()=>({lean:async()=>[]})},
+    '../services/deliveryRouting':{routeOrder:async()=>({area:'Test',assignedTo:ref._id})},
     '../models/user':User, '../models/homemadeFood':require('../models/homemadeFood'), '../utils/apiFeatures':{},
     '../utils/orderNormalizer':require('../utils/orderNormalizer'), '../utils/firebase':{emitToAdmin:noop,emitToUser:noop,sendUserPushNotification:noop,sendAdminPushNotification:noop},
     '../services/notificationService':{createNotification:noop},

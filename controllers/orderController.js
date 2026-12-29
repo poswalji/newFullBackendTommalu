@@ -253,16 +253,7 @@ exports.createOrder = asyncHandler(async (req, res, next) => {
     const area = req.body.area || 'other';
 
     // ✅ AUTO-ASSIGN DELIVERY BOY
-    let assignedTo = null;
-    try {
-        const DeliveryBoy = require('../models/deliveryBoy');
-        const activeBoy = await DeliveryBoy.findOne({ isActive: true });
-        if (activeBoy) {
-            assignedTo = activeBoy._id;
-        }
-    } catch (err) {
-        console.error("Error auto-assigning delivery boy:", err);
-    }
+    const route = await require('../services/deliveryRouting').routeOrder(deliveryAddress,req.body.timeSlot,area);
 
     // Create order with fraud flags in metadata
     const newOrder = await Order.create({
@@ -276,8 +267,9 @@ exports.createOrder = asyncHandler(async (req, res, next) => {
         deliveryAddress,
         paymentMethod,
         status: paymentMethod === 'online' ? 'Confirmed' : 'Pending',
-        area, // ✅ Save the area
-        assignedTo, // ✅ Auto-assign delivery boy
+        ...route,
+        assignedAt: route.assignedTo ? new Date() : undefined,
+        timeSlot: ['lunch','dinner','any'].includes(String(req.body.timeSlot).toLowerCase()) ? String(req.body.timeSlot).toLowerCase() : null,
         metadata: {
             fraudFlags: fraudFlags.length > 0 ? fraudFlags : undefined,
             fraudChecked: true,
@@ -813,16 +805,7 @@ exports.createOrderFromCart = asyncHandler(async (req, res, next) => {
     const finalPrice = itemsTotal + deliveryCharge - validatedDiscount;
 
     // ✅ AUTO-ASSIGN DELIVERY BOY
-    let assignedTo = null;
-    try {
-        const DeliveryBoy = require('../models/deliveryBoy');
-        const activeBoy = await DeliveryBoy.findOne({ isActive: true });
-        if (activeBoy) {
-            assignedTo = activeBoy._id;
-        }
-    } catch (err) {
-        console.error("Error auto-assigning delivery boy:", err);
-    }
+    const route = await require('../services/deliveryRouting').routeOrder(deliveryAddress,req.body.timeSlot,req.body.area);
 
     // Create order with delivery charge stored separately for transparency
     const newOrder = await Order.create({
@@ -835,7 +818,9 @@ exports.createOrderFromCart = asyncHandler(async (req, res, next) => {
         finalPrice,
         deliveryAddress,
         paymentMethod: 'cash_on_delivery', // ✅ Only COD
-        assignedTo, // ✅ Auto-assign delivery boy
+        ...route,
+        assignedAt: route.assignedTo ? new Date() : undefined,
+        timeSlot: ['lunch','dinner','any'].includes(String(req.body.timeSlot).toLowerCase()) ? String(req.body.timeSlot).toLowerCase() : null,
         status: "Pending"
     });
 
@@ -1326,30 +1311,33 @@ exports.updateOrderStatusAdmin = asyncHandler(async (req, res, next) => {
 // ✅ DELIVERY BOY ENDPOINTS (UNIFIED DAILY ORDERS + TIFFIN DELIVERIES)
 exports.getDeliveryOrders = asyncHandler(async (req, res, next) => {
     // Only show deliveries assigned to the logged-in delivery boy (Strict Isolation)
-    const deliveryBoyId = req.deliveryBoy.id;
+    const deliveryBoyId = req.deliveryBoy._id || req.deliveryBoy.id;
+    if (!deliveryBoyId || req.deliveryBoy.isActive === false) return next(new AppError('Active rider required',403));
     const { getIndianDateString, getStartOfDayFromDateString } = require('../services/tiffinDeliveryService');
     const DailyDelivery = require('../models/dailyDeliverySchema');
     const { HomemadeFoodOrder } = require('../models/homemadeFood');
     
     const todayIstString = getIndianDateString(new Date());
-    const startOfDay = getStartOfDayFromDateString(todayIstString);
+    const range = require('../services/deliveryRouting').dayRange(todayIstString);
+    await require('../services/tiffinDeliveryService').refreshToday();
 
     // 1. Fetch Assigned Daily Food Orders
     const [orders, legacyOrders, tiffins] = await Promise.all([
         Order.find({
             assignedTo: deliveryBoyId,
-            createdAt: { $gte: startOfDay }
+            isSubscription:{$ne:true},
+            createdAt: range
         }).populate('userId', 'name email phone').sort({ createdAt: -1 }).lean(),
 
         HomemadeFoodOrder.find({
             assignedTo: deliveryBoyId,
-            createdAt: { $gte: startOfDay }
+            createdAt: range
         }).populate('userId', 'name email phone').sort({ createdAt: -1 }).lean(),
 
         DailyDelivery.find({
             assignedTo: deliveryBoyId,
-            dateString: todayIstString
-        }).populate('subscriptionId').sort({ createdAt: -1 }).lean()
+            status: {$ne:"skipped"}, dateString: todayIstString
+        }).populate('subscriptionId','customerName mobileNumber deliveryAddress planName deliverySequence').sort({ createdAt: -1 }).lean()
     ]);
 
     const formattedList = [];
@@ -1368,16 +1356,17 @@ exports.getDeliveryOrders = asyncHandler(async (req, res, next) => {
             phone: isManual ? order.metadata?.customerPhone : (isHomemade ? order.metadata?.customerPhone : (order.userId?.phone || '')),
             address: order.deliveryAddress,
             items: order.items || [],
-            timeSlot: isManual ? order.timeSlot : (isHomemade ? order.metadata?.mealType : order.timeSlot) || 'lunch',
+            timeSlot: (order.timeSlot || order.metadata?.mealType || 'lunch').toLowerCase(),
             paymentMethod: order.paymentMethod || 'cash_on_delivery',
             status: order.status,
             assignedTo: order.assignedTo,
-            area: order.area && order.area !== 'other' ? order.area : (order.deliveryAddress?.city || 'Home Delivery'),
+            area: order.area && !['other','Area Not Assigned'].includes(order.area) ? order.area : (order.metadata?.area || order.deliveryAddress?.city || 'Home Delivery'),
             createdAt: order.createdAt,
             specialInstructions: isHomemade ? (order.metadata?.specialInstructions || order.notes || order.metadata?.orderedItems || '') : (order.specialInstructions || order.notes || ''),
             source: order.source || 'website',
             isSubscription: false,
             deliverySequence: order.deliverySequence || 0,
+            cashHandedOver: Boolean(order.cashHandover),
             collectionAmount: order.paymentMethod === 'cash_on_delivery' ? (order.finalPrice || 0) : 0,
             finalPrice: order.finalPrice || 0,
             sourceModel: 'Order'
@@ -1405,8 +1394,9 @@ exports.getDeliveryOrders = asyncHandler(async (req, res, next) => {
             source: 'homemade',
             isSubscription: false,
             deliverySequence: lo.deliverySequence || 0,
-            collectionAmount: lo.paymentMethod === 'cash_on_delivery' ? (lo.finalAmount || 0) : 0,
-            finalPrice: lo.finalAmount || 0,
+            cashHandedOver: Boolean(lo.cashHandover),
+            collectionAmount: lo.paymentMethod === 'cash_on_delivery' ? (lo.finalAmount ?? lo.totalAmount ?? 0) : 0,
+            finalPrice: lo.finalAmount ?? lo.totalAmount ?? 0,
             sourceModel: 'HomemadeFoodOrder'
         });
     });
@@ -1427,12 +1417,12 @@ exports.getDeliveryOrders = asyncHandler(async (req, res, next) => {
             ],
             timeSlot: (t.slot || 'lunch').toLowerCase(),
             paymentMethod: 'Prepaid Plan',
-            status: t.status === 'scheduled' || t.status === 'assigned' ? 'OutForDelivery' : (t.status === 'delivered' ? 'Delivered' : t.status),
+            status: t.status,
             rawStatus: t.status,
             assignedTo: t.assignedTo,
             area: t.area || 'Home Delivery',
             createdAt: t.createdAt,
-            specialInstructions: t.notes || sub.adminNotes || '',
+            specialInstructions: t.notes || '',
             source: 'tiffin_subscription',
             isSubscription: true,
             deliverySequence: t.deliverySequence || sub.deliverySequence || 0,
@@ -1528,54 +1518,15 @@ exports.getDeliveryOrders = asyncHandler(async (req, res, next) => {
         }
         acc[area].push(order);
         return acc;
-    }, {});
+    }, Object.create(null));
 
-    // 3. Sort within each area group (Admin assigned sequence takes top priority!)
-    Object.keys(groupedOrders).forEach(area => {
-        groupedOrders[area].sort((a, b) => {
-            const seqA = a.deliverySequence || 0;
-            const seqB = b.deliverySequence || 0;
-
-            // Admin manual sequence ALWAYS takes top precedence
-            if (seqA > 0 && seqB > 0) {
-                return seqA - seqB;
-            }
-            if (seqA > 0) return -1;
-            if (seqB > 0) return 1;
-
-            // Otherwise sort by intelligent geographical waypoint score
-            const scoreA = getRouteWaypointScore(a);
-            const scoreB = getRouteWaypointScore(b);
-            if (scoreA !== scoreB) {
-                return scoreA - scoreB;
-            }
-            const pincodeA = a.address?.pincode || '';
-            const pincodeB = b.address?.pincode || '';
-            if (pincodeA !== pincodeB) {
-                return pincodeA.localeCompare(pincodeB);
-            }
-            return (a.address?.street || '').localeCompare(b.address?.street || '');
-        });
-
-        // Assign human-readable Stop sequence numbers and route labels
-        groupedOrders[area].forEach((order, idx) => {
-            order.stopNumber = (order.deliverySequence && order.deliverySequence > 0) ? order.deliverySequence : (idx + 1);
-            order.stopLabel = `Stop #${order.stopNumber}`;
-            order.routePriority = order.stopNumber === 1 ? 'First Delivery (पहला ड्रॉप)' : `Stop #${order.stopNumber}`;
-        });
+    // The route was sorted once above. Allocate a unique stop number across all areas.
+    filteredList.forEach((order,index)=>{
+        order.stopNumber=index+1;
+        order.stopLabel='Stop #'+order.stopNumber;
+        order.routePriority=order.stopLabel;
     });
-
-    // 4. Sort area clusters so the cluster containing Stop #1 is rendered at the very top
-    const sortedGroupedOrders = {};
-    Object.keys(groupedOrders)
-        .sort((areaA, areaB) => {
-            const minA = Math.min(...groupedOrders[areaA].map(o => o.stopNumber || 999999));
-            const minB = Math.min(...groupedOrders[areaB].map(o => o.stopNumber || 999999));
-            return minA - minB;
-        })
-        .forEach(area => {
-            sortedGroupedOrders[area] = groupedOrders[area];
-        });
+    const sortedGroupedOrders = groupedOrders;
 
     // Calculate rider cash summary for today's shift:
     let cashCollected = 0; // Delivered COD orders (Cash In Hand)
@@ -1596,9 +1547,9 @@ exports.getDeliveryOrders = asyncHandler(async (req, res, next) => {
         const isCOD = item.paymentMethod === 'cash_on_delivery';
         const st = (item.status || '').toLowerCase();
         const isDelivered = st === 'delivered';
-        const isFailedOrCancelled = st === 'failed' || st === 'cancelled' || st === 'rejected';
+        const isFailedOrCancelled = st === 'failed' || require('../services/deliveryRouting').closed(st);
 
-        if (isCOD) {
+        if (isCOD && !item.cashHandedOver) {
             const amount = Number(item.collectionAmount || item.finalPrice || 0);
             if (isDelivered) {
                 cashCollected += amount;
@@ -1613,7 +1564,7 @@ exports.getDeliveryOrders = asyncHandler(async (req, res, next) => {
     res.status(200).json({
         success: true,
         data: sortedGroupedOrders,
-        total: formattedList.length,
+        total: filteredList.length,
         rider: {
             id: req.deliveryBoy._id,
             name: req.deliveryBoy.name,
@@ -1632,7 +1583,8 @@ exports.getDeliveryOrders = asyncHandler(async (req, res, next) => {
 });
 
 exports.updateDeliveryOrderStatus = asyncHandler(async (req, res, next) => {
-    const deliveryBoyId = req.deliveryBoy.id;
+    const deliveryBoyId = req.deliveryBoy._id || req.deliveryBoy.id;
+    if (!deliveryBoyId || req.deliveryBoy.isActive === false) return next(new AppError('Active rider required',403));
     const orderId = req.params.orderId;
     const { status, failureReason } = req.body;
 
@@ -1667,64 +1619,24 @@ exports.updateDeliveryOrderStatus = asyncHandler(async (req, res, next) => {
         return next(new AppError('You are not authorized to update this delivery (not assigned to you)', 403));
     }
 
-    // 3. Prevent modification of already delivered orders
-    if ((doc.status || '').toLowerCase() === 'delivered') {
-        return next(new AppError('This delivery has already been marked as Delivered and cannot be modified.', 400));
-    }
-
-    // 4. Map and validate status transitions
-    const normalizedTarget = status.toString().trim();
-    const cleanTarget = normalizedTarget.toLowerCase().replace(/[\s_-]+/g, '');
-
-    const now = new Date();
-
-    if (modelType === 'DailyDelivery') {
-        if (cleanTarget === 'delivered') {
-            doc.status = 'delivered';
-            doc.deliveredAt = now;
-        } else if (cleanTarget === 'failed') {
-            doc.status = 'failed';
-            doc.failureReason = failureReason || 'Delivery failed';
-        } else if (cleanTarget === 'pickedup' || cleanTarget === 'outfordelivery') {
-            doc.status = 'out_for_delivery';
-            doc.pickedUpAt = now;
-        } else if (cleanTarget === 'accepted') {
-            doc.status = 'accepted';
-        } else {
-            doc.status = normalizedTarget;
-        }
-    } else {
-        // Order or HomemadeFoodOrder
-        if (cleanTarget === 'delivered') {
-            doc.status = modelType === 'Order' ? 'Delivered' : 'delivered';
-            doc.deliveredTime = now;
-            doc.deliveredAt = now;
-
-            // Handle COD payment completion
-            try {
-                const payment = await Payment.findOne({ orderId: doc._id });
-                if (payment && payment.paymentMethod === 'cash_on_delivery' && payment.status === 'pending') {
-                    payment.status = 'completed';
-                    await payment.markEligibleForPayout();
-                    await payment.save();
-                }
-            } catch (err) {
-                console.error('Error updating payment on delivery', err);
-            }
-        } else if (cleanTarget === 'failed') {
-            doc.status = 'failed';
-            doc.failureReason = failureReason || 'Delivery failed';
-        } else if (cleanTarget === 'pickedup' || cleanTarget === 'outfordelivery') {
-            doc.status = modelType === 'Order' ? 'OutForDelivery' : 'out_for_delivery';
-            doc.pickedUpAt = now;
-        } else if (cleanTarget === 'accepted') {
-            doc.status = 'accepted';
-        } else {
-            doc.status = normalizedTarget;
-        }
-    }
-
-    await doc.save();
+    const clean = String(status).toLowerCase().replace(/[ _-]/g,'');
+    const state = doc.status.toLowerCase();
+    const patch = {};
+    if (state==='failed' || state==='payment_pending')
+        return next(new AppError('Ask dispatch to review this stop',409));
+    if (clean==='delivered') {
+        patch.status = modelType==='Order' ? 'Delivered':'delivered';
+    } else if (clean==='failed') {
+        if (!String(failureReason||'').trim()) return next(new AppError('Please enter a reason',400));
+        patch.failureReason=String(failureReason).trim();
+        patch.status='failed';
+    } else if (clean==='pickedup' || clean==='outfordelivery') {
+        patch.status=modelType==='Order' ? 'OutForDelivery':'out_for_delivery';
+        patch.pickedUpAt=doc.pickedUpAt || new Date();
+    } else if (clean==='accepted' && ['scheduled','assigned','pending','confirmed'].includes(state)) {
+        patch.status='accepted';
+    } else return next(new AppError('Invalid delivery action',400));
+    doc = await require('../services/deliveryStatus')(doc.constructor,doc,patch);
 
     res.status(200).json({
         success: true,
@@ -1763,16 +1675,7 @@ exports.addManualWhatsAppOrder = asyncHandler(async (req, res, next) => {
         return next(new AppError('No store found to assign the order', 404));
     }
 
-    let assignedTo = null;
-    try {
-        const DeliveryBoy = require('../models/deliveryBoy');
-        const activeBoy = await DeliveryBoy.findOne({ isActive: true });
-        if (activeBoy) {
-            assignedTo = activeBoy._id;
-        }
-    } catch (err) {
-        console.error("Error auto-assigning delivery boy:", err);
-    }
+    const route = await require('../services/deliveryRouting').routeOrder({street,city,pincode},timeSlot,area);
 
     const newOrder = await Order.create({
         storeId: store._id,
@@ -1785,9 +1688,9 @@ exports.addManualWhatsAppOrder = asyncHandler(async (req, res, next) => {
         items: Array.isArray(items) ? items : [{ itemName: items, quantity: 1, itemPrice: finalPrice }],
         finalPrice: isSubscription ? 0 : finalPrice,
         status: 'Confirmed',
-        area: area || 'other',
-        assignedTo,
-        timeSlot: timeSlot || null,
+        ...route,
+        assignedAt:route.assignedTo ? new Date():undefined,
+        timeSlot: timeSlot ? String(timeSlot).toLowerCase() : null,
         source: 'whatsapp_manual',
         isSubscription: isSubscription === true || isSubscription === 'true',
         metadata: {

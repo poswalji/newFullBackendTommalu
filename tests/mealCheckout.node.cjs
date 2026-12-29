@@ -44,6 +44,7 @@ test('only captured, unrefunded INR payment for this order and exact amount qual
         assert.equal(capturedPayment([{...paid,...change}],'g',29800),undefined);
     assert.equal(capturedPayment([paid],'g',29800),paid);
 });
+
 test('prepare, capture, retry after failed write, replay and COD', async () => {
     const vm = require('node:vm');
     const fs = require('node:fs');
@@ -75,6 +76,7 @@ test('prepare, capture, retry after failed write, replay and COD', async () => {
     }};
     const lookup = {findOne:async()=>({_id:'food'})};
     const mocks = {
+        '../services/deliveryRouting':{routeOrder:async()=>({area:'Test',assignedTo:null})},
         mongoose: {Types:{ObjectId:class {}},startSession:async()=>({withTransaction:fn=>fn(),endSession:async()=>{}})},
         '../utils/asyncHandler':fn=>fn, '../utils/appError': Error,
         '../models/dailyMenu':{findOne:async()=>({...menu,_id:'menu'}),updateOne:async()=>{}},
@@ -112,3 +114,4 @@ test('prepare, capture, retry after failed write, replay and COD', async () => {
     assert.equal(orders[1].paymentStatus,'pending');
     assert.equal(payments.length,1);
 });
+
