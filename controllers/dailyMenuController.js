@@ -1,3 +1,4 @@
+const {deliveryWindows} = require('../services/mealDisplay');
 const mongoose = require('mongoose');
 const DailyMenu = require('../models/dailyMenu');
 const Order = require('../models/orderSchema');
@@ -143,7 +144,7 @@ exports.getTodayMenu = catchAsync(async (req, res, next) => {
         slots: {
             lunch: {
                 isOpen: isLunchOpen,
-                deliveryTime: "1:00–2:00 PM",
+                deliveryTime: deliveryWindows.lunch,
                 deliveryCharge: lunchDeliveryCharge,
                 message: isLunchOpen
                     ? (lunchDeliveryCharge > 0 ? "Orders Open (₹30 Delivery)" : "Preorders Open (Free Delivery)")
@@ -151,7 +152,7 @@ exports.getTodayMenu = catchAsync(async (req, res, next) => {
             },
             dinner: {
                 isOpen: isDinnerOpen,
-                deliveryTime: "7:00–8:00 PM",
+                deliveryTime: deliveryWindows.dinner,
                 deliveryCharge: dinnerDeliveryCharge,
                 message: isDinnerOpen
                     ? (dinnerDeliveryCharge > 0 ? "Orders Open (₹30 Delivery)" : "Preorders Open (Free Delivery)")
@@ -1215,7 +1216,7 @@ async function finishMeal(checkout, paymentId, req, res) {
             thaliName: thaliName,
             mealType: slot,
             plates: quantity,
-            deliveryTime: slot === 'Lunch' ? '11:30 AM–2:00 PM' : '7:30–10:00 PM',
+            deliveryTime: slot === 'Lunch' ? deliveryWindows.lunch : deliveryWindows.dinner,
             paymentMode: isOnline ? 'Online (UPI / Razorpay)' : 'COD (Cash on Delivery)',
             paymentStatus: isOnline ? 'Paid' : 'Pending',
             deliveryCharge: deliveryCharge,

@@ -1,3 +1,4 @@
+const {publicPlan} = require('../services/mealDisplay');
 const SubscriptionPlan = require('../models/subscriptionPlanSchema');
 const catchAsync = require('../utils/asyncHandler');
 const AppError = require('../utils/appError');
@@ -20,7 +21,7 @@ exports.getPlans = catchAsync(async (req, res, next) => {
     res.status(200).json({
         success: true,
         count: plans.length,
-        data: plans
+        data: plans.map(plan=>publicPlan(plan.toObject()))
     });
 });
 
