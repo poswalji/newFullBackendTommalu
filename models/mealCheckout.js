@@ -5,6 +5,7 @@ module.exports = mongoose.model('MealCheckout', new mongoose.Schema({
   _id: String,
   owner: String,
   gatewayId: String,
+  renewalFor: { type: mongoose.Schema.Types.ObjectId, unique: true, sparse: true },
   amount: Number,
   draft: mongoose.Schema.Types.Mixed,
   menuId: mongoose.Schema.Types.ObjectId,

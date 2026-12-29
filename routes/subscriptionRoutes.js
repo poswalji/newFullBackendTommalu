@@ -1,12 +1,13 @@
 const express = require('express');
 const router = express.Router();
 const subscriptionController = require('../controllers/subscriptionController');
-const { protect } = require('../middleware/authMiddleware');
+const { protect, restrictTo } = require('../middleware/authMiddleware');
 
 // Public/User Routes
 router.use(protect);
 
 // Customer: Subscription Requests
+router.post('/prepare', (req, res, next) => { req.prepareSubscription = true; next(); }, subscriptionController.createSubscriptionRequest);
 router.post('/request', subscriptionController.createSubscriptionRequest);
 router.get('/my-requests', subscriptionController.getMySubscriptionRequests);
 router.get('/my-subscriptions', subscriptionController.getUserSubscriptions);
@@ -15,6 +16,7 @@ router.get('/my-subscriptions', subscriptionController.getUserSubscriptions);
 router.post('/:id/pause-request', subscriptionController.requestPause);
 
 // Admin Routes
+router.use(restrictTo('admin'));
 // 1. Manage Requests
 router.get('/requests', subscriptionController.getAllSubscriptionRequests); // ?status=pending
 router.post('/requests/:id/approve', subscriptionController.approveSubscriptionRequest);

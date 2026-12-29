@@ -12,9 +12,11 @@ const subscriptionPlanSchema = new mongoose.Schema({
     },
     description: {
         type: String,
-        default: "30 Days Home Cooked Meals"
+        default: "Home Cooked Meals"
     },
+    duration: { type: Number, default: 30, min: 1, max: 365, validate: Number.isInteger },
     price: {
+        min: 1,
         type: Number,
         required: true
     },
