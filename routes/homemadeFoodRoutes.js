@@ -8,6 +8,10 @@ const { protect, restrictTo, isLoggedIn } = require('../middleware/authMiddlewar
 router.get('/today', dailyMenuController.getTodayMenu);
 router.get('/plans', subscriptionPlanController.getPlans);
 router.post('/plans/purchase', isLoggedIn, subscriptionPlanController.purchaseSubscription);
+router.post('/prepare', isLoggedIn, (req, res, next) => {
+    req.prepareMeal = true;
+    next();
+}, dailyMenuController.placeOrder);
 router.post('/order', isLoggedIn, dailyMenuController.placeOrder);
 
 // Admin Routes (Protected)
