@@ -65,6 +65,9 @@ test('Express meal endpoints with real Mongo transactions and simulated Razorpay
   t.after(()=>{global.Date=realDate;});
   const date = '2026-12-29';
   await Menu.create({date,dayOfWeek:'Tuesday',thalis:{paneerSpecial:{price:199,isAvailable:true}}});
+  const todayMenu = await request(app).get('/homemade/today').expect(200);
+  assert.equal(todayMenu.body.data.slots.lunch.deliveryTime,'11:30 AM–2:00 PM');
+  assert.equal(todayMenu.body.data.slots.dinner.deliveryTime,'7:30–10:00 PM');
   const base = {idempotencyKey:'sample-checkout-online',customerName:'Fixture',mobileNumber:'0000000000',
     customAddress:'Fixture, Test',area:'Test',slot:'Lunch',quantity:2,itemsTotal:308,deliveryCharge:30,
     expectedPaise:33800,lines:[{slot:'Lunch',thaliType:'regular',quantity:1,extraRotiCount:1},

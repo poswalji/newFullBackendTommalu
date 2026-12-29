@@ -76,6 +76,7 @@ test('prepare, capture, retry after failed write, replay and COD', async () => {
     }};
     const lookup = {findOne:async()=>({_id:'food'})};
     const mocks = {
+        '../services/mealDisplay':require('../services/mealDisplay'),
         '../services/deliveryRouting':{routeOrder:async()=>({area:'Test',assignedTo:null})},
         mongoose: {Types:{ObjectId:class {}},startSession:async()=>({withTransaction:fn=>fn(),endSession:async()=>{}})},
         '../utils/asyncHandler':fn=>fn, '../utils/appError': Error,
