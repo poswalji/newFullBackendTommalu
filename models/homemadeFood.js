@@ -65,6 +65,7 @@ const HomemadeFoodSchema = new mongoose.Schema({
 
 // Homemade Food Order Schema
 const HomemadeFoodOrderSchema = new mongoose.Schema({
+  cashHandover: { type: mongoose.Schema.Types.Mixed },
   // Customer Information (can be guest or registered user)
   customerName: {
     type: String,

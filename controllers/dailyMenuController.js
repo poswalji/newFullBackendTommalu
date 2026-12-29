@@ -932,6 +932,8 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
         deliveryCharge: deliveryCharge,
         finalPrice,
         discount: discountAmount,
+        couponDiscount: appliedPromo ? discountAmount : 0,
+        tokenDiscount: tokensUsed / 10,
         tokensUsed: tokensUsed,
         promoCode: appliedPromo ? appliedPromo.code : undefined,
         paymentMethod: req.body.paymentMethod || 'cash_on_delivery',
@@ -1235,46 +1237,30 @@ exports.getDashboardStats = catchAsync(async (req, res, next) => {
 
     // Fetch actual orders for detailed list:
     // We want orders that were placed today OR are still in an active/pending state from previous days.
-    const orders = await Order.find({
-        'metadata.isHomemade': true,
-        $or: [
-            { 'metadata.dailyMenuDate': todayStr },
-            { status: { $in: ['Pending', 'Confirmed', 'OutForDelivery', 'preparing', 'ready', 'pending', 'confirmed', 'out_for_delivery'] } }
-        ]
-    }).sort({ createdAt: -1 });
-
-    const customerList = orders.map(o => ({
-        id: o._id,
-        name: o.metadata?.customerName || o.userId?.name || "Unknown",
-        phone: o.metadata?.customerPhone || o.userId?.phone || "Unknown",
-        area: o.deliveryAddress?.street || "Unknown",
-        plates: o.items.reduce((acc, i) => acc + i.quantity, 0),
-        mealType: o.metadata?.mealType || "Unknown",
-        amount: o.finalPrice || 0,
-        status: o.status,
-        isSubscription: o.metadata?.isSubscription || false,
-        createdAt: o.createdAt
-    }));
-
-    // Calculate real stats for TODAY's orders only
-    const todaysOrders = orders.filter(o => o.metadata?.dailyMenuDate === todayStr);
-
-    let lunchCount = 0;
-    let dinnerCount = 0;
-    let totalRevenue = 0;
-
-    todaysOrders.forEach(o => {
-        // Exclude cancelled/rejected from revenue
-        if (o.status !== 'Cancelled' && o.status !== 'Rejected' && o.status !== 'cancelled' && o.status !== 'rejected') {
-            totalRevenue += (o.finalPrice || 0);
-            const plates = o.items.reduce((acc, i) => acc + i.quantity, 0);
-            if (o.metadata?.mealType?.toLowerCase() === 'lunch') {
-                lunchCount += plates;
-            } else if (o.metadata?.mealType?.toLowerCase() === 'dinner') {
-                dinnerCount += plates;
-            }
-        }
+    const dates = sales.dateFilter({startDate:todayStr,endDate:todayStr});
+    const open = ['Pending','Confirmed','OutForDelivery','preparing','ready','pending','confirmed','out_for_delivery'];
+    const match = { $or:[dates, {status:{ $in:open }}] };
+    const orders = await Order.aggregate([
+        ...sales.combined({$and:[sales.mealScope,match]},HomemadeFoodOrder,match),
+        {$sort:{createdAt:-1}}
+    ]);
+    const customerList = orders.map(o => {
+        const view = o.legacy ? normalizeLegacyOrder(o) : normalizeNewOrder(o);
+        return {id:o._id,name:view.customerName,phone:view.mobileNumber,
+            area:o.deliveryAddress?.street,plates:view.quantity,mealType:view.mealType,
+            amount:view.total,status:o.status,isSubscription:!!o.metadata?.isSubscription,
+            createdAt:o.createdAt,...sales.bill(o)};
     });
+    const todaysOrders = orders.filter(o => o.createdAt >= dates.createdAt.$gte &&
+        o.createdAt < dates.createdAt.$lt && !['cancelled','rejected','failed','payment_failed','refund_completed','refund_initiated']
+            .includes(String(o.status).toLowerCase()) && !['refunded','failed'].includes(o.paymentStatus));
+    let lunchCount = 0, dinnerCount = 0, lunchOrders = 0, dinnerOrders = 0, totalRevenue = 0;
+    for (const o of todaysOrders) {
+        const row = o.legacy ? normalizeLegacyOrder(o) : normalizeNewOrder(o);
+        totalRevenue += row.total ?? 0;
+        if (row.mealType.toLowerCase() === 'lunch') { lunchCount += row.quantity; lunchOrders++; }
+        if (row.mealType.toLowerCase() === 'dinner') { dinnerCount += row.quantity; dinnerOrders++; }
+    }
 
     // Fetch today's tiffin deliveries (without double counting revenue)
     let tiffinsToday = [];
@@ -1305,6 +1291,7 @@ exports.getDashboardStats = catchAsync(async (req, res, next) => {
         success: true,
         data: {
             stats: {
+                lunchOrders, dinnerOrders, dailyOrdersCount,
                 lunchCount: lunchCount,
                 dinnerCount: dinnerCount,
                 totalRevenue: totalRevenue
@@ -1434,6 +1421,29 @@ exports.deleteHomemadeFood = catchAsync(async (req, res, next) => {
 });
 
 // 5. Orders Management (Merged & Enhanced)
+const sales = require('../services/adminSales');
+exports.salesReport = catchAsync(async (req,res) => {
+    const data = await sales.report(Order,HomemadeFoodOrder,req.query);
+    res.json({success:true,data});
+});
+
+exports.recordCashHandover = catchAsync(async (req,res,next) => {
+    const legacy = req.body.source === 'legacy';
+    const Model = legacy ? HomemadeFoodOrder : Order;
+    const {amount,riderId} = req.body;
+    if (!Number.isFinite(amount) || amount <= 0 || !mongoose.isObjectIdOrHexString(riderId))
+        return next(new AppError('Check rider and amount',400));
+    const row = await Model.findOneAndUpdate({
+        ...(legacy ? {} : sales.mealScope), _id:req.params.id, assignedTo:riderId,
+        status:{$in:['Delivered','delivered']}, paymentMethod:'cash_on_delivery',
+        paymentStatus:{$nin:['refunded','failed']}, cashHandover:null,
+        [legacy ? 'finalAmount':'finalPrice']:amount
+    },{$set:{cashHandover:{amount,riderId,receivedAt:new Date(),receivedBy:req.user._id},
+        paymentStatus:legacy ? 'received':'paid'}},{new:true});
+    if (!row) return next(new AppError('Already recorded or order changed. Refresh the order.',409));
+    res.json({success:true,data:row.cashHandover});
+});
+
 exports.getAllOrders = catchAsync(async (req, res, next) => {
     const { status, page = 1, limit = 20, startDate, endDate, search } = req.query;
     // Order model is already imported at top
@@ -1441,7 +1451,7 @@ exports.getAllOrders = catchAsync(async (req, res, next) => {
     // 1. Build Filters
     console.log(`🔍 [Admin] Fetching Orders. Query Params:`, req.query);
     const homemadeFilter = {};
-    const orderFilter = { 'metadata.isHomemade': true };
+    const orderFilter = { $and:[sales.mealScope] };
 
     // Status Filter
     if (status && status !== 'all') {
@@ -1504,58 +1514,29 @@ exports.getAllOrders = catchAsync(async (req, res, next) => {
         });
     }
 
-    // Date Filter
-    if (startDate || endDate) {
-        homemadeFilter.createdAt = {};
-        orderFilter.createdAt = {};
-        if (startDate) {
-            homemadeFilter.createdAt.$gte = new Date(startDate);
-            orderFilter.createdAt.$gte = new Date(startDate);
-        }
-        if (endDate) {
-            homemadeFilter.createdAt.$lte = new Date(endDate);
-            orderFilter.createdAt.$lte = new Date(endDate);
-        }
-    }
-
-    // Search Filter
+    const dates = sales.dateFilter({startDate,endDate});
+    Object.assign(orderFilter, dates);
+    Object.assign(homemadeFilter, dates);
     if (search) {
-        const searchRegex = { $regex: search, $options: 'i' };
-        homemadeFilter.$or = [
-            { customerName: searchRegex },
-            { mobileNumber: searchRegex },
-            { orderNumber: searchRegex }
-        ];
-        orderFilter.$or = [
-            { 'metadata.customerName': searchRegex },
-            { 'metadata.customerPhone': searchRegex }
-        ];
+        const term = String(search).trim().slice(0,80);
+        const pattern = { $regex: term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options:'i' };
+        const common = [{customerName:pattern},{orderNumber:pattern},{promoCode:pattern}];
+        if (/^[a-f0-9]{6,24}$/i.test(term)) common.push({
+            $expr:{$regexMatch:{input:{$toString:'$_id'},regex:term+'$',options:'i'}}
+        });
+        homemadeFilter.$or = [...common,{mobileNumber:pattern}];
+        orderFilter.$and.push({$or:[...common,{customerPhone:pattern},
+            {'metadata.customerName':pattern},{'metadata.customerPhone':pattern}]});
     }
-
-    // 1. Get Today's Menu (needed for checking slots if needed, but simplified here)
-    const todayStr = getTodayDateString();
-
-    // 2. Fetch One-Time Orders (Legacy + New)
-    const [legacyOrders, newOrders] = await Promise.all([
-        (type !== 'subscription') ? HomemadeFoodOrder.find(homemadeFilter).sort({ createdAt: -1 }).lean() : [],
-        (type !== 'subscription') ? Order.find(orderFilter).sort({ createdAt: -1 }).lean() : []
-    ]);
-
-    console.log(`📊 [Admin] Found ${legacyOrders.length} Legacy, ${newOrders.length} New`);
-
-    // 3. Normalize Orders
-    const mappedLegacy = legacyOrders.map(o => normalizeLegacyOrder(o));
-    const mappedNew = newOrders.map(o => normalizeNewOrder(o));
-
-    // 4. Merge and Sort
-    const allOrders = [...mappedLegacy, ...mappedNew].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-
-    // 5. Pagination (In-Memory)
-    const total = allOrders.length;
-    const p = parseInt(page);
-    const l = parseInt(limit);
-    const paginatedOrders = allOrders.slice((p - 1) * l, p * l);
-
+    const p = Math.max(1, parseInt(page,10) || 1);
+    const l = Math.min(100,Math.max(1,parseInt(limit,10) || 20));
+    const [result] = type === 'subscription' ? [{rows:[],counts:[]}] : await Order.aggregate([
+        ...sales.combined(orderFilter,HomemadeFoodOrder,homemadeFilter),
+        {$sort:{createdAt:-1,_id:-1}},
+        {$facet:{rows:[{$skip:(p-1)*l},{$limit:l}],counts:[{$count:'total'}]}}
+    ]).allowDiskUse(true);
+    const total = result.counts[0]?.total || 0;
+    const paginatedOrders = result.rows.map(o => o.legacy ? normalizeLegacyOrder(o) : normalizeNewOrder(o));
     res.status(200).json({
         success: true,
         pagination: {
@@ -1908,7 +1889,7 @@ exports.createManualOrder = catchAsync(async (req, res, next) => {
 
     const subtotal = processedItems.reduce((sum, it) => sum + (it.itemPrice * it.quantity), 0);
     const delCharge = Math.max(0, Number(deliveryCharge) || 0);
-    const disc = Math.max(0, Number(discount) || 0);
+    const disc = Math.min(subtotal + delCharge, Math.max(0, Number(discount) || 0));
     const finalPrice = Math.max(0, subtotal + delCharge - disc);
 
     // Generate unique order number (WA-XXXXXX)
@@ -1969,4 +1950,3 @@ exports.createManualOrder = catchAsync(async (req, res, next) => {
         data: formattedOrder
     });
 });
-

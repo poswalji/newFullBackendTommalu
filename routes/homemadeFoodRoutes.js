@@ -37,6 +37,8 @@ router.patch('/:id', dailyMenuController.updateHomemadeFood);
 router.delete('/:id', dailyMenuController.deleteHomemadeFood);
 
 // Analytics
+router.get('/sales-report', dailyMenuController.salesReport);
+router.post('/orders/:id/cash-handover', dailyMenuController.recordCashHandover);
 router.get('/analytics', dailyMenuController.getAnalytics);
 
 // Orders

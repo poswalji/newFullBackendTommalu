@@ -38,15 +38,16 @@ test('Express meal endpoints with real Mongo transactions and simulated Razorpay
   const handler = proxyquire('../controllers/dailyMenuController',{
     '../utils/asyncHandler': proxyquire('../utils/asyncHandler',{'./logger':{error:noop}}), '../utils/appError':proxyquire('../utils/appError',{'./logger':{warn:noop,error:noop}}),
     '../models/store':lookup, '../models/menuItems':lookup, '../models/deliveryBoy':lookup,
-    '../models/user':User, '../models/homemadeFood':{}, '../utils/apiFeatures':{},
-    '../utils/orderNormalizer':{}, '../utils/firebase':{emitToAdmin:noop,emitToUser:noop,sendUserPushNotification:noop,sendAdminPushNotification:noop},
+    '../models/dailyDeliverySchema':{find:()=>({lean:async()=>[]})},
+    '../models/user':User, '../models/homemadeFood':require('../models/homemadeFood'), '../utils/apiFeatures':{},
+    '../utils/orderNormalizer':require('../utils/orderNormalizer'), '../utils/firebase':{emitToAdmin:noop,emitToUser:noop,sendUserPushNotification:noop,sendAdminPushNotification:noop},
     '../services/notificationService':{createNotification:noop},
     '../utils/emailService':{sendHomemadeFoodOrderNotification:noop,sendHomemadeFoodOrderStatusUpdate:noop}
   });
   const router = proxyquire('../routes/homemadeFoodRoutes',{
     '../controllers/dailyMenuController':handler,
     '../controllers/subscriptionPlanController':new Proxy({},{get:()=>noop}),
-    '../middleware/authMiddleware':{protect:noop,restrictTo:()=>noop,isLoggedIn:async(req,res,next)=>{
+    '../middleware/authMiddleware':{protect:(req,res,next)=>{req.user=customer;next();},restrictTo:()=> (req,res,next)=>next(),isLoggedIn:async(req,res,next)=>{
       req.user=await User.findById(customer._id); next();
     }}
   });
@@ -112,4 +113,50 @@ test('Express meal endpoints with real Mongo transactions and simulated Razorpay
   // A gateway order must not be created for invalid or already-completed carts.
   assert.equal((await post('prepare',base)).completed,true);
   assert.ok(nock.isDone());
+  const get = async route=>{
+    const res = await request(app).get('/homemade/'+route);
+    assert.equal(res.status,200,JSON.stringify(res.body));
+    return res.body;
+  };
+  const promo = await Order.findOne({promoCode:'OFF20'});
+  assert.equal(promo.couponDiscount,20);
+  const list = await get('orders?search=off20&area=Test');
+  assert.equal(list.pagination.total,1);
+  assert.equal(list.data[0].couponDiscount,20);
+  assert.equal(list.data[0].itemsSubtotal,308);
+  const detail = (await get('orders/'+promo.id)).data;
+  assert.equal(detail.promoCode,'OFF20');
+  assert.equal(detail.total,318);
+  const token = (await get('orders/'+(await Order.findOne({tokensUsed:105})).id)).data;
+  assert.equal(token.tokenDiscount,10.5);
+  assert.equal(token.couponDiscount,0);
+  const {HomemadeFoodOrder} = require('../models/homemadeFood');
+  await HomemadeFoodOrder.collection.insertOne({createdAt:new Date(),status:'cancelled',finalAmount:90});
+  assert.equal((await get('orders?limit=2&page=2')).data.length,2);
+  await Order.updateMany({},{status:'Delivered'});
+  await Order.updateOne({_id:promo._id},{$unset:{couponDiscount:1}});
+  assert.equal((await get('orders/'+promo.id)).data.couponDiscount,20);
+  global.Date = realDate;
+  // Use BSON dates at both IST boundaries after restoring the test clock.
+  await Order.collection.updateMany({},{$set:{createdAt:new Date("2026-12-28T18:30:00Z")}});
+  await Order.collection.updateOne({_id:promo._id},{$set:{createdAt:new Date("2026-12-29T18:29:59.999Z")}});
+  const report=async()=> (await get('sales-report?startDate=2026-12-29&endDate=2026-12-29')).data;
+  const dashboard = (await get('dashboard')).data;
+  assert.equal(dashboard.stats.totalRevenue,983.5);
+  assert.equal(dashboard.stats.lunchCount,6);
+  const before=await report();
+  assert.equal(before.codes[0].discount,20);
+  assert.equal(before.summary.net,983.5);
+  assert.equal(before.summary.tokens,10.5);
+  assert.equal(before.riders[0].expected,645.5);
+  const handover = {riderId:String(promo.assignedTo),amount:318};
+  await post('orders/'+promo.id+'/cash-handover',handover);
+  await post('orders/'+promo.id+'/cash-handover',handover,409);
+  assert.equal((await report()).riders[0].received,318);
+  await Order.updateOne({_id:promo._id},{status:'Cancelled'});
+  assert.equal((await report()).codes.length,0);
+  const {bill} = require('../services/adminSales');
+  assert.equal(bill({promoCode:'OLD'}).couponDiscount,null);
+  assert.equal(bill({discount:30}).otherDiscount,30);
+  assert.equal(bill({promoCode:'MIX',discount:30,tokensUsed:100}).couponDiscount,20);
 });
