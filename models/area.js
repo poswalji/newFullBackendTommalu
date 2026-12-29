@@ -16,6 +16,8 @@ const AreaSchema = new mongoose.Schema({
     type: Boolean,
     default: true
   },
+  lunchRider: {type: mongoose.Schema.Types.ObjectId, ref:'DeliveryBoy',default:null},
+  dinnerRider: {type: mongoose.Schema.Types.ObjectId, ref:'DeliveryBoy',default:null},
   deliveryLocations: [{
     type: String,
     trim: true
@@ -122,7 +124,9 @@ AreaSchema.statics.seedDefaultAreas = async function () {
         description: 'Chomu City area'
       }
     ];
-    await this.insertMany(defaults);
+    await this.bulkWrite(defaults.map(area=>({updateOne:{
+      filter:{name:area.name},update:{$setOnInsert:area},upsert:true
+    }})));
     console.log('✅ Seeded default Area clusters for unified delivery');
   }
 };

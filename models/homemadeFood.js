@@ -65,6 +65,7 @@ const HomemadeFoodSchema = new mongoose.Schema({
 
 // Homemade Food Order Schema
 const HomemadeFoodOrderSchema = new mongoose.Schema({
+  cashHandover: { type: mongoose.Schema.Types.Mixed },
   // Customer Information (can be guest or registered user)
   customerName: {
     type: String,
@@ -164,6 +165,8 @@ const HomemadeFoodOrderSchema = new mongoose.Schema({
     default: 'Area Not Assigned',
     trim: true
   },
+  deliverySequence: {type:Number,default:0},
+  deliveredAt: Date,
   assignedAt: {
     type: Date
   },
@@ -255,6 +258,8 @@ HomemadeFoodOrderSchema.pre('save', function(next) {
 });
 
 // Indexes for better query performance
+HomemadeFoodOrderSchema.index({ assignedTo:1,createdAt:-1 });
+HomemadeFoodOrderSchema.index({ createdAt:-1 });
 HomemadeFoodOrderSchema.index({ status: 1, createdAt: -1 });
 HomemadeFoodOrderSchema.index({ mobileNumber: 1 });
 // Note: orderNumber already has an index from unique: true

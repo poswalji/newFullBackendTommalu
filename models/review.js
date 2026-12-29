@@ -145,7 +145,6 @@ const reviewSchema = new mongoose.Schema({
 reviewSchema.index({ storeId: 1, status: 1, createdAt: -1 });
 reviewSchema.index({ userId: 1, createdAt: -1 });
 reviewSchema.index({ storeRating: -1 });
-reviewSchema.index({ status: 1 });
 
 // Method to check if review is editable
 reviewSchema.methods.isEditable = function() {

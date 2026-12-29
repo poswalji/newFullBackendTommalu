@@ -737,7 +737,33 @@ exports.updateMenu = catchAsync(async (req, res, next) => {
 });
 
 // 3. Place Order (Strict Rules)
+const Checkout = require('../models/mealCheckout');
+const { priceMeal, capturedPayment } = require('../services/mealPricing');
+const { getRazorpayClient } = require('./razorpayController');
+
 exports.placeOrder = catchAsync(async (req, res, next) => {
+    const { idempotencyKey } = req.body;
+    if (typeof idempotencyKey !== 'string' || !/^[a-zA-Z0-9_-]{16,100}$/.test(idempotencyKey))
+        return next(new AppError('Please reopen checkout', 400));
+    const owner = String(req.user?._id || 'guest');
+    const key = owner + ':' + idempotencyKey;
+    const existing = await Checkout.findById(key);
+    if (existing?.orderId)
+        return res.json({ success: true, completed: true, data: { orderId: existing.orderId } });
+    if (existing?.gatewayId) {
+        if (req.prepareMeal) return res.json({ recover: true, order_id: existing.gatewayId });
+        if (req.body.razorpayOrderId !== existing.gatewayId)
+            return next(new AppError('Checkout already started. Check payment before retrying.', 409));
+        const payments = await getRazorpayClient().orders.fetchPayments(existing.gatewayId);
+        const paid = capturedPayment(payments.items, existing.gatewayId, existing.amount);
+        if (!paid) return next(new AppError('Payment not yet captured. Check again before paying.', 409));
+        await Checkout.updateOne({ _id: key }, { $set: { capturedId: paid.id }, $unset: { expiresAt: 1 } });
+        return finishMeal(existing, paid.id, req, res);
+    }
+    if (!req.prepareMeal && (req.body.paymentMethod === 'online' || req.body.razorpayOrderId))
+        return next(new AppError('Please recover the original payment or contact support.', 409));
+    const online = req.prepareMeal === true;
+    req.body.paymentMethod = online ? 'online' : 'cash_on_delivery';
     const todayStr = getTodayDateString();
     let menu = await DailyMenu.findOne({ date: todayStr });
 
@@ -771,28 +797,7 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
         return next(new AppError('Hum abhi next batch prepare kar rahe hain. Best quality maintain karne ke liye thoda break lete hain 🙏', 400));
     }
 
-    const { customerName, mobileNumber, area, customAddress, quantity, slot, locationLink, promoCode, idempotencyKey } = req.body;
-
-    // Idempotency Check (Phase 3)
-    if (idempotencyKey) {
-        const existingOrder = await Order.findOne({ 'metadata.idempotencyKey': idempotencyKey });
-        if (existingOrder) {
-            console.log(`[Idempotency] Recovered existing order for key: ${idempotencyKey}`);
-            return res.status(200).json({ // Return 200 instead of 201 for idempotency
-                success: true,
-                data: {
-                    orderId: existingOrder._id,
-                    mealType: existingOrder.metadata?.mealType || slot,
-                    plates: existingOrder.items?.[0]?.quantity || quantity,
-                    deliveryTime: slot === 'Lunch' ? '11:30 AM–2:00 PM' : '7:30–10:00 PM',
-                    paymentMode: 'COD (Cash on Delivery)',
-                    deliveryCharge: existingOrder.deliveryCharge || 0,
-                    totalAmount: existingOrder.finalPrice
-                }
-            });
-        }
-    }
-
+    const { customerName, mobileNumber, area, customAddress, quantity, slot, locationLink, promoCode } = req.body;
     // Basic Validation
     if (!customerName || !mobileNumber || !area || !quantity || !slot) {
         return next(new AppError('All fields are required', 400));
@@ -802,7 +807,9 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
         return next(new AppError('You cannot use both a coupon and tokens at the same time.', 400));
     }
 
-    if (!customAddress) {
+    if (typeof mobileNumber!=='string' || !/^\d{10}$/.test(mobileNumber.trim()))
+        return next(new AppError('Enter a 10-digit phone number',400));
+    if (typeof customAddress!=='string' || !customAddress.trim() || typeof area!=='string' || !area.trim()) {
         return next(new AppError('Detailed address is required', 400));
     }
 
@@ -827,82 +834,13 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
 
     // Determine Thali Type & Server-side Validated Price (Do not trust client itemsTotal)
     const refs = await ensureReferences();
-    const thaliTypeRaw = (req.body.thaliType || 'regular').toLowerCase();
-    let thaliType = 'regular';
-    let thaliName = 'Regular Thali';
-    let unitPrice = 99;
-    let selectedMenuItem = refs.regularItem || refs.dailyItem;
-
-    if (menu.dayOfWeek === 'Sunday') {
-        if (slot === 'Lunch' || thaliTypeRaw.includes('lunch')) {
-            thaliType = 'sundayLunch';
-            thaliName = menu.sundayMenu?.lunchItemName || 'Sunday Special Paratha Menu';
-            unitPrice = menu.sundayMenu?.lunchPrice || 99;
-            selectedMenuItem = refs.dailyItem;
-            if (menu.sundayMenu?.isLunchSlotOpen === false) {
-                return next(new AppError('Sunday Lunch slot is currently closed', 400));
-            }
-        } else {
-            thaliType = 'sundayDinner';
-            thaliName = menu.sundayMenu?.specialItemName || 'Sunday Special Feast';
-            unitPrice = menu.sundayMenu?.price || 149;
-            selectedMenuItem = refs.dailyItem;
-            if (menu.sundayMenu?.isDinnerSlotOpen === false) {
-                return next(new AppError('Sunday Dinner slot is currently closed', 400));
-            }
-        }
-    } else if (thaliTypeRaw.includes('desi') || thaliTypeRaw === 'desispecial') {
-        thaliType = 'desiSpecial';
-        thaliName = 'Desi Special Thali';
-        unitPrice = menu.thalis?.desiSpecial?.price || 119;
-        selectedMenuItem = refs.desiItem || refs.dailyItem;
-        if (!menu.thalis?.desiSpecial?.isAvailable) {
-            return next(new AppError('Desi Special Thali is currently not available', 400));
-        }
-    } else if (thaliTypeRaw.includes('paneer') || thaliTypeRaw === 'paneerspecial') {
-        thaliType = 'paneerSpecial';
-        thaliName = 'Paneer Special Thali';
-        unitPrice = menu.thalis?.paneerSpecial?.price || 199;
-        selectedMenuItem = refs.paneerItem || refs.dailyItem;
-        if (!menu.thalis?.paneerSpecial?.isAvailable) {
-            return next(new AppError('Paneer Special Thali is currently not available', 400));
-        }
-    } else {
-        thaliType = 'regular';
-        thaliName = 'Regular Thali';
-        unitPrice = menu.thalis?.regular?.price || menu.weekdayMenu?.fixedPrice || 99;
-        selectedMenuItem = refs.regularItem || refs.dailyItem;
-        if (menu.thalis?.regular && menu.thalis.regular.isAvailable === false) {
-            return next(new AppError('Regular Thali is currently not available', 400));
-        }
+    let priced;
+    try {
+        priced = priceMeal(menu, refs, req.body, now);
+    } catch (error) {
+        return next(new AppError(error.message, 400));
     }
-
-    // Extra Roti server calculation (Disabled on Sunday)
-    const extraRotiCount = Math.max(0, Number(req.body.extraRotiCount || 0));
-    const extraRotiUnitPrice = menu.weekdayMenu?.extraRotiPrice || 10;
-    const isSunday = menu.dayOfWeek === 'Sunday';
-    const extraRotiTotal = (!isSunday && extraRotiCount > 0) ? (extraRotiCount * extraRotiUnitPrice) : 0;
-
-    // Server-validated itemsPrice:
-    const itemsPrice = (unitPrice * Number(quantity)) + extraRotiTotal;
-
-    // Delivery charge logic:
-    // Lunch after 1:00 PM (13:00) -> 30 rupees
-    // Dinner after 9:00 PM (21:00) -> 30 rupees
-    const currentMinute = now.getMinutes();
-    const totalMinutes = currentHour * 60 + currentMinute;
-    let deliveryCharge = 0;
-    if (slot === 'Lunch') {
-        if (totalMinutes >= 13 * 60) {
-            deliveryCharge = 30;
-        }
-    } else if (slot === 'Dinner') {
-        if (totalMinutes >= 21 * 60) {
-            deliveryCharge = 30;
-        }
-    }
-
-    let subtotal = itemsPrice;
+    const { items, subtotal, thaliName, thaliType, extraRotiCount, deliveryCharge } = priced;
     let discountAmount = 0;
     let appliedPromo = null;
 
@@ -948,119 +886,59 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
     let finalPrice = subtotal + deliveryCharge - discountAmount;
     if (finalPrice < 0) finalPrice = 0;
 
-    // ✅ TOKEN SYSTEM LOGIC
     let tokensUsed = 0;
-    const { useTokens } = req.body;
-    let userDoc = null;
-
-    if (req.user) {
-        userDoc = await User.findById(req.user._id);
-        if (userDoc) {
-            // ✅ If tokens field is not yet initialized, set to 0
-            if (userDoc.tokens === null || userDoc.tokens === undefined) {
-                userDoc.tokens = 0;
-                await userDoc.save({ validateBeforeSave: false });
-            }
-
-            let availableTokens = userDoc.tokens; // Always use the real DB value
-
-            if (useTokens && availableTokens > 0) {
-                // Calculate max tokens we can use (10 tokens = ₹1)
-                // Cannot exceed finalPrice * 10
-                const maxTokensForOrder = Math.floor(finalPrice * 10);
-                tokensUsed = Math.min(availableTokens, maxTokensForOrder);
-
-                const tokenDiscount = tokensUsed / 10;
-                finalPrice -= tokenDiscount;
-                discountAmount += tokenDiscount; // Add to total discount
-
-                userDoc.tokens = availableTokens - tokensUsed;
-            }
-            // No else needed — if not using tokens, we leave userDoc.tokens as-is
-
-            // ✅ AUTO-SAVE ADDRESS LOGIC
-            if (customAddress) {
-                const safeArea = area || '';
-                const fullStreetAddress = `${customAddress}${safeArea ? ', ' + safeArea : ''}`;
-                if (!userDoc.addresses) {
-                    userDoc.addresses = [];
-                }
-
-                const addressExists = userDoc.addresses.some(
-                    addr => addr.street && addr.street.toLowerCase() === fullStreetAddress.toLowerCase()
-                );
-
-                if (!addressExists) {
-                    userDoc.addresses.push({
-                        street: fullStreetAddress,
-                        city: 'Jaipur',
-                        pincode: '303002',
-                        label: 'Home'
-                    });
-                }
-            }
-
-            await userDoc.save({ validateBeforeSave: false });
-        }
+    if (req.body.useTokens && req.user) {
+        tokensUsed = Math.min(req.user.tokens || 0, Math.floor(finalPrice * 10));
+        discountAmount += tokensUsed / 10;
+        finalPrice -= tokensUsed / 10;
     }
-
-    // ✅ AUTO-ASSIGN DELIVERY BOY
-    let assignedTo = null;
-    try {
-        const DeliveryBoy = require('../models/deliveryBoy');
-        const activeBoy = await DeliveryBoy.findOne({ isActive: true });
-        if (activeBoy) {
-            assignedTo = activeBoy._id;
-        }
-    } catch (err) {
-        console.error("Error auto-assigning delivery boy:", err);
+    finalPrice = Math.round(finalPrice * 100) / 100;
+    const amount = Math.round(finalPrice * 100);
+    if (amount !== req.body.expectedPaise || req.body.itemsTotal !== subtotal ||
+        req.body.deliveryCharge !== deliveryCharge) {
+        return res.status(409).json({ success: false, message: 'Prices changed. Review your order.',
+            quote: { itemsTotal: subtotal, deliveryCharge, discountAmount, finalPrice } });
     }
+    if (online && amount < 100) return next(new AppError('Minimum online payment is ₹1', 400));
+    const route = await require('../services/deliveryRouting').routeOrder(
+        {street:customAddress,city:area},slot,area);
 
     // Special Instructions / Kitchen Note
     const specialInstructions = (req.body.specialInstructions || req.body.cookingInstructions || req.body.notes || '').toString().trim();
 
     // Create Order
-    const order = await Order.create({
+    const draft = {
         userId: req.user ? req.user._id : new mongoose.Types.ObjectId(), // Valid ID placeholder
         customerName: customerName,
         customerPhone: mobileNumber,
         storeId: refs.store._id,
         deliveryAddress: {
-            street: `${customAddress}, ${area}`,
+            street: customAddress.trim().split(',').at(-1).trim().toLowerCase()===area.trim().toLowerCase()
+                ? customAddress.trim() : customAddress.trim()+', '+area.trim(),
             city: 'Jaipur',
             pincode: '303002',
             label: 'Home',
             locationLink: locationLink || ''
         },
-        items: [
-            {
-                menuItemId: selectedMenuItem._id,
-                itemName: selectedMenuItem.name,
-                quantity: quantity,
-                itemPrice: unitPrice,
-            },
-            ...(extraRotiCount > 0 && !isSunday ? [{
-                menuItemId: selectedMenuItem._id,
-                itemName: `Extra Roti (${extraRotiCount})`,
-                quantity: extraRotiCount,
-                itemPrice: extraRotiUnitPrice
-            }] : [])
-        ],
+        items,
+        paymentStatus: online ? 'paid' : 'pending',
         totalAmount: subtotal + deliveryCharge,
         deliveryCharge: deliveryCharge,
-        finalPrice: Math.round(finalPrice), // Schema requires this
+        finalPrice,
         discount: discountAmount,
+        couponDiscount: appliedPromo ? discountAmount : 0,
+        tokenDiscount: tokensUsed / 10,
         tokensUsed: tokensUsed,
         promoCode: appliedPromo ? appliedPromo.code : undefined,
         paymentMethod: req.body.paymentMethod || 'cash_on_delivery',
         status: req.body.paymentMethod === 'online' ? 'Confirmed' : 'Pending',
-        assignedTo, // ✅ Auto-assign delivery boy
+        area:route.area, assignedTo:route.assignedTo, assignedAt:route.assignedTo ? new Date() : undefined,
         notes: specialInstructions,
         metadata: {
             specialInstructions: specialInstructions,
             thaliType: thaliType,
             thaliName: thaliName,
-            thaliUnitPrice: unitPrice,
+            plates: quantity, thaliUnitPrice: items[0].itemPrice,
             extraRotiCount: extraRotiCount,
             dailyMenuDate: todayStr,
             isHomemade: true,
@@ -1068,63 +946,96 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
             customerPhone: mobileNumber,
             customerEmail: req.user?.email || req.body.customerEmail || req.body.email || '',
             mealType: slot,
-            orderedItems: req.body.items ? (Array.isArray(req.body.items) ? req.body.items.join(', ') : req.body.items) : '', // Store detailed items string
+            orderedItems: thaliName,
             customAddress: customAddress,
             area: area,
             deliveryCharge: deliveryCharge,
             idempotencyKey: idempotencyKey || null,
             paymentStatus: req.body.paymentMethod === 'online' ? 'Paid' : 'Pending',
-            paymentGateway: req.body.paymentMethod === 'online' ? 'razorpay' : null,
-            razorpayPaymentId: req.body.razorpayPaymentId || null,
-            razorpayOrderId: req.body.razorpayOrderId || null,
             paymentMethod: req.body.paymentMethod || 'cash_on_delivery'
         }
-    });
-
-    // If online payment was completed through Razorpay UPI / Card, create payment record
-    if (req.body.paymentMethod === 'online' && req.body.razorpayPaymentId) {
-        try {
-            const paymentDoc = await Payment.create({
-                orderId: order._id,
-                userId: order.userId,
-                storeId: order.storeId,
-                amount: Math.round(finalPrice),
-                commissionRate: 10,
-                commissionAmount: Math.round((finalPrice * 10) / 100),
-                storePayoutAmount: Math.round(finalPrice - ((finalPrice * 10) / 100)),
-                paymentMethod: 'online',
-                paymentGateway: 'razorpay',
-                transactionId: req.body.razorpayPaymentId,
-                gatewayOrderId: req.body.razorpayOrderId || '',
-                gatewayResponse: {
-                    razorpay_payment_id: req.body.razorpayPaymentId,
-                    razorpay_order_id: req.body.razorpayOrderId
-                },
-                status: 'completed',
-                payoutStatus: 'eligible'
-            });
-            order.paymentId = paymentDoc._id;
-            await order.save();
-        } catch (payErr) {
-            console.error("Failed to create Payment document for online order:", payErr);
-        }
+    };
+    const checkout = new Checkout({ _id: key, owner, draft, amount, menuId: menu._id,
+        promoId: appliedPromo?._id });
+    if (online) {
+        // Validate the draft against the real order schema before collecting money.
+        await new Order(draft).validate();
+        const gateway = await getRazorpayClient().orders.create({
+            amount, currency: 'INR', receipt: new mongoose.Types.ObjectId().toString()
+        });
+        checkout.gatewayId = gateway.id;
+        checkout.expiresAt = new Date(Date.now() + 30 * 86400000);
+        await checkout.save();
+        return res.json({ success: true, order_id: gateway.id, amount, currency: 'INR' });
     }
+    return finishMeal(checkout, null, req, res);
+});
 
-    // Update Stats
-    if (!menu.stats) {
-        menu.stats = { lunchOrders: 0, dinnerOrders: 0, revenue: 0 };
+async function finishMeal(checkout, paymentId, req, res) {
+    const { draft, menuId, promoId } = checkout;
+    const { customerName, customerPhone: mobileNumber, metadata, deliveryCharge, finalPrice } = draft;
+    const { specialInstructions, area, customAddress, mealType: slot, thaliType, thaliName, customerEmail } = metadata;
+    const quantity = metadata.plates;
+    const selectedMenuItem = { name: thaliName };
+    req.body.paymentMethod = draft.paymentMethod;
+    const session = await mongoose.startSession();
+    let order;
+    try {
+        await session.withTransaction(async () => {
+            const data = { ...draft, metadata: { ...metadata, razorpayPaymentId: paymentId,
+                razorpayOrderId: checkout.gatewayId } };
+            if (draft.tokensUsed) {
+                const debit = await User.updateOne({ _id: draft.userId, tokens: { $gte: draft.tokensUsed } },
+                    { $inc: { tokens: -draft.tokensUsed } }, { session });
+                if (!debit.modifiedCount) throw new AppError('Token balance changed. Contact support.', 409);
+            }
+            order = new Order(data);
+            if (paymentId) {
+                const commission = Math.round(finalPrice * 10) / 100;
+                const payment = new Payment({
+                    orderId: order._id, userId: order.userId, storeId: order.storeId,
+                    amount: finalPrice, commissionRate: 10, commissionAmount: commission,
+                    storePayoutAmount: finalPrice - commission, paymentMethod: 'online',
+                    paymentGateway: 'razorpay', transactionId: paymentId,
+                    gatewayOrderId: checkout.gatewayId, status: 'completed', payoutStatus: 'eligible'
+                });
+                await payment.save({ session });
+                order.paymentId = payment._id;
+            }
+            await order.save({ session });
+            if (Math.round(order.finalPrice * 100) !== checkout.amount)
+                throw new AppError('Order total mismatch. Contact support.', 409);
+            await DailyMenu.updateOne({ _id: menuId }, { $inc: {
+                [slot === 'Lunch' ? 'stats.lunchOrders' : 'stats.dinnerOrders']: quantity,
+                'stats.revenue': finalPrice
+            } }, { session });
+            if (promoId) {
+                const Promotion = require('../models/promotion');
+                const promo = await Promotion.findById(promoId).session(session);
+                if (promo) await promo.apply(req.user?._id || null, order._id,
+                    draft.totalAmount - deliveryCharge, draft.discount);
+            }
+            if (paymentId) {
+                const result = await Checkout.updateOne({ _id: checkout._id, orderId: null },
+                    { $set: { orderId: order._id }, $unset: { draft: 1 } }, { session });
+                if (!result.modifiedCount) throw new AppError('Checkout already completed', 409);
+            } else {
+                await Checkout.create([{ _id: checkout._id, owner: checkout.owner, orderId: order._id }], { session });
+            }
+        });
+    } catch (error) {
+        const previous = await Checkout.findById(checkout._id);
+        if (previous?.orderId) return res.json({ success: true, completed: true, data: { orderId: previous.orderId } });
+        throw error;
+    } finally {
+        await session.endSession();
     }
-    if (slot === 'Lunch') menu.stats.lunchOrders = (menu.stats.lunchOrders || 0) + quantity;
-    if (slot === 'Dinner') menu.stats.dinnerOrders = (menu.stats.dinnerOrders || 0) + quantity;
-    menu.stats.revenue = (menu.stats.revenue || 0) + finalPrice;
-    menu.markModified('stats');
-    await menu.save();
-
-    if (appliedPromo) {
-        const userId = req.user ? req.user._id : null;
-        await appliedPromo.apply(userId, order._id, subtotal, discountAmount);
+    if (req.user) {
+        const street = draft.deliveryAddress.street;
+        await User.updateOne({ _id: req.user._id, 'addresses.street': { $ne: street } },
+            { $push: { addresses: { street, city: 'Jaipur', pincode: '303002', label: 'Home' } } })
+            .catch(err => console.error('Could not save delivery address', err.message));
     }
-
     // Send Notification Email to Admin
     try {
         const adminEmail = process.env.ADMIN_EMAIL || process.env.EMAIL_USER || 'tommaludelivery@gmail.com';
@@ -1152,13 +1063,12 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
 
     // Send Confirmation Email to Customer
     try {
-        const customerEmail = req.user?.email || req.body.customerEmail || req.body.email;
         if (customerEmail) {
             emailService.sendHomemadeFoodOrderStatusUpdate(customerEmail, {
                 orderNumber: order._id.toString().slice(-6).toUpperCase(),
                 customerName,
                 foodName: selectedMenuItem.name,
-                status: 'pending',
+                status: order.status,
                 finalAmount: finalPrice
             }).then(() => console.log('✅ Homemade food order confirmation email sent to customer:', customerEmail))
                 .catch(err => console.error("Failed to send customer order confirmation email:", err.message));
@@ -1312,7 +1222,7 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
             totalAmount: finalPrice
         }
     });
-});
+}
 
 // 4. Admin Dashboard Stats
 exports.getDashboardStats = catchAsync(async (req, res, next) => {
@@ -1321,51 +1231,35 @@ exports.getDashboardStats = catchAsync(async (req, res, next) => {
 
     // Fetch actual orders for detailed list:
     // We want orders that were placed today OR are still in an active/pending state from previous days.
-    const orders = await Order.find({
-        'metadata.isHomemade': true,
-        $or: [
-            { 'metadata.dailyMenuDate': todayStr },
-            { status: { $in: ['Pending', 'Confirmed', 'OutForDelivery', 'preparing', 'ready', 'pending', 'confirmed', 'out_for_delivery'] } }
-        ]
-    }).sort({ createdAt: -1 });
-
-    const customerList = orders.map(o => ({
-        id: o._id,
-        name: o.metadata?.customerName || o.userId?.name || "Unknown",
-        phone: o.metadata?.customerPhone || o.userId?.phone || "Unknown",
-        area: o.deliveryAddress?.street || "Unknown",
-        plates: o.items.reduce((acc, i) => acc + i.quantity, 0),
-        mealType: o.metadata?.mealType || "Unknown",
-        amount: o.finalPrice || 0,
-        status: o.status,
-        isSubscription: o.metadata?.isSubscription || false,
-        createdAt: o.createdAt
-    }));
-
-    // Calculate real stats for TODAY's orders only
-    const todaysOrders = orders.filter(o => o.metadata?.dailyMenuDate === todayStr);
-
-    let lunchCount = 0;
-    let dinnerCount = 0;
-    let totalRevenue = 0;
-
-    todaysOrders.forEach(o => {
-        // Exclude cancelled/rejected from revenue
-        if (o.status !== 'Cancelled' && o.status !== 'Rejected' && o.status !== 'cancelled' && o.status !== 'rejected') {
-            totalRevenue += (o.finalPrice || 0);
-            const plates = o.items.reduce((acc, i) => acc + i.quantity, 0);
-            if (o.metadata?.mealType?.toLowerCase() === 'lunch') {
-                lunchCount += plates;
-            } else if (o.metadata?.mealType?.toLowerCase() === 'dinner') {
-                dinnerCount += plates;
-            }
-        }
+    const dates = sales.dateFilter({startDate:todayStr,endDate:todayStr});
+    const open = ['Pending','Confirmed','OutForDelivery','preparing','ready','pending','confirmed','out_for_delivery'];
+    const match = { $or:[dates, {status:{ $in:open }}] };
+    const orders = await Order.aggregate([
+        ...sales.combined({$and:[sales.mealScope,match]},HomemadeFoodOrder,match),
+        {$sort:{createdAt:-1}}
+    ]);
+    const customerList = orders.map(o => {
+        const view = o.legacy ? normalizeLegacyOrder(o) : normalizeNewOrder(o);
+        return {id:o._id,name:view.customerName,phone:view.mobileNumber,
+            area:o.deliveryAddress?.street,plates:view.quantity,mealType:view.mealType,
+            amount:view.total,status:o.status,isSubscription:!!o.metadata?.isSubscription,
+            createdAt:o.createdAt,...sales.bill(o)};
     });
+    const todaysOrders = orders.filter(o => o.createdAt >= dates.createdAt.$gte &&
+        o.createdAt < dates.createdAt.$lt && !['cancelled','rejected','failed','payment_failed','refund_completed','refund_initiated']
+            .includes(String(o.status).toLowerCase()) && !['refunded','failed'].includes(o.paymentStatus));
+    let lunchCount = 0, dinnerCount = 0, lunchOrders = 0, dinnerOrders = 0, totalRevenue = 0;
+    for (const o of todaysOrders) {
+        const row = o.legacy ? normalizeLegacyOrder(o) : normalizeNewOrder(o);
+        totalRevenue += row.total ?? 0;
+        if (row.mealType.toLowerCase() === 'lunch') { lunchCount += row.quantity; lunchOrders++; }
+        if (row.mealType.toLowerCase() === 'dinner') { dinnerCount += row.quantity; dinnerOrders++; }
+    }
 
     // Fetch today's tiffin deliveries (without double counting revenue)
     let tiffinsToday = [];
     try {
-        tiffinsToday = await DailyDelivery.find({ dateString: todayStr }).lean();
+        tiffinsToday = await DailyDelivery.find({ dateString: todayStr, status:{$ne:"skipped"} }).lean();
     } catch (e) {
         console.error("Error querying daily deliveries in dashboard stats:", e);
     }
@@ -1391,6 +1285,7 @@ exports.getDashboardStats = catchAsync(async (req, res, next) => {
         success: true,
         data: {
             stats: {
+                lunchOrders, dinnerOrders, dailyOrdersCount,
                 lunchCount: lunchCount,
                 dinnerCount: dinnerCount,
                 totalRevenue: totalRevenue
@@ -1520,6 +1415,29 @@ exports.deleteHomemadeFood = catchAsync(async (req, res, next) => {
 });
 
 // 5. Orders Management (Merged & Enhanced)
+const sales = require('../services/adminSales');
+exports.salesReport = catchAsync(async (req,res) => {
+    const data = await sales.report(Order,HomemadeFoodOrder,req.query);
+    res.json({success:true,data});
+});
+
+exports.recordCashHandover = catchAsync(async (req,res,next) => {
+    const legacy = req.body.source === 'legacy';
+    const Model = legacy ? HomemadeFoodOrder : Order;
+    const {amount,riderId} = req.body;
+    if (!Number.isFinite(amount) || amount <= 0 || !mongoose.isObjectIdOrHexString(riderId))
+        return next(new AppError('Check rider and amount',400));
+    const row = await Model.findOneAndUpdate({
+        ...(legacy ? {} : sales.mealScope), _id:req.params.id, assignedTo:riderId,
+        status:{$in:['Delivered','delivered']}, paymentMethod:'cash_on_delivery',
+        paymentStatus:{$nin:['refunded','failed']}, cashHandover:null,
+        [legacy ? 'finalAmount':'finalPrice']:amount
+    },{$set:{cashHandover:{amount,riderId,receivedAt:new Date(),receivedBy:req.user._id},
+        paymentStatus:legacy ? 'received':'paid'}},{new:true});
+    if (!row) return next(new AppError('Already recorded or order changed. Refresh the order.',409));
+    res.json({success:true,data:row.cashHandover});
+});
+
 exports.getAllOrders = catchAsync(async (req, res, next) => {
     const { status, page = 1, limit = 20, startDate, endDate, search } = req.query;
     // Order model is already imported at top
@@ -1527,7 +1445,7 @@ exports.getAllOrders = catchAsync(async (req, res, next) => {
     // 1. Build Filters
     console.log(`🔍 [Admin] Fetching Orders. Query Params:`, req.query);
     const homemadeFilter = {};
-    const orderFilter = { 'metadata.isHomemade': true };
+    const orderFilter = { $and:[sales.mealScope] };
 
     // Status Filter
     if (status && status !== 'all') {
@@ -1590,58 +1508,29 @@ exports.getAllOrders = catchAsync(async (req, res, next) => {
         });
     }
 
-    // Date Filter
-    if (startDate || endDate) {
-        homemadeFilter.createdAt = {};
-        orderFilter.createdAt = {};
-        if (startDate) {
-            homemadeFilter.createdAt.$gte = new Date(startDate);
-            orderFilter.createdAt.$gte = new Date(startDate);
-        }
-        if (endDate) {
-            homemadeFilter.createdAt.$lte = new Date(endDate);
-            orderFilter.createdAt.$lte = new Date(endDate);
-        }
-    }
-
-    // Search Filter
+    const dates = sales.dateFilter({startDate,endDate});
+    Object.assign(orderFilter, dates);
+    Object.assign(homemadeFilter, dates);
     if (search) {
-        const searchRegex = { $regex: search, $options: 'i' };
-        homemadeFilter.$or = [
-            { customerName: searchRegex },
-            { mobileNumber: searchRegex },
-            { orderNumber: searchRegex }
-        ];
-        orderFilter.$or = [
-            { 'metadata.customerName': searchRegex },
-            { 'metadata.customerPhone': searchRegex }
-        ];
+        const term = String(search).trim().slice(0,80);
+        const pattern = { $regex: term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options:'i' };
+        const common = [{customerName:pattern},{orderNumber:pattern},{promoCode:pattern}];
+        if (/^[a-f0-9]{6,24}$/i.test(term)) common.push({
+            $expr:{$regexMatch:{input:{$toString:'$_id'},regex:term+'$',options:'i'}}
+        });
+        homemadeFilter.$or = [...common,{mobileNumber:pattern}];
+        orderFilter.$and.push({$or:[...common,{customerPhone:pattern},
+            {'metadata.customerName':pattern},{'metadata.customerPhone':pattern}]});
     }
-
-    // 1. Get Today's Menu (needed for checking slots if needed, but simplified here)
-    const todayStr = getTodayDateString();
-
-    // 2. Fetch One-Time Orders (Legacy + New)
-    const [legacyOrders, newOrders] = await Promise.all([
-        (type !== 'subscription') ? HomemadeFoodOrder.find(homemadeFilter).sort({ createdAt: -1 }).lean() : [],
-        (type !== 'subscription') ? Order.find(orderFilter).sort({ createdAt: -1 }).lean() : []
-    ]);
-
-    console.log(`📊 [Admin] Found ${legacyOrders.length} Legacy, ${newOrders.length} New`);
-
-    // 3. Normalize Orders
-    const mappedLegacy = legacyOrders.map(o => normalizeLegacyOrder(o));
-    const mappedNew = newOrders.map(o => normalizeNewOrder(o));
-
-    // 4. Merge and Sort
-    const allOrders = [...mappedLegacy, ...mappedNew].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-
-    // 5. Pagination (In-Memory)
-    const total = allOrders.length;
-    const p = parseInt(page);
-    const l = parseInt(limit);
-    const paginatedOrders = allOrders.slice((p - 1) * l, p * l);
-
+    const p = Math.max(1, parseInt(page,10) || 1);
+    const l = Math.min(100,Math.max(1,parseInt(limit,10) || 20));
+    const [result] = type === 'subscription' ? [{rows:[],counts:[]}] : await Order.aggregate([
+        ...sales.combined(orderFilter,HomemadeFoodOrder,homemadeFilter),
+        {$sort:{createdAt:-1,_id:-1}},
+        {$facet:{rows:[{$skip:(p-1)*l},{$limit:l}],counts:[{$count:'total'}]}}
+    ]).allowDiskUse(true);
+    const total = result.counts[0]?.total || 0;
+    const paginatedOrders = result.rows.map(o => o.legacy ? normalizeLegacyOrder(o) : normalizeNewOrder(o));
     res.status(200).json({
         success: true,
         pagination: {
@@ -1702,41 +1591,17 @@ exports.updateOrderStatus = catchAsync(async (req, res, next) => {
         return next(new AppError('No order found with that ID', 404));
     }
 
-    // Update Logic (map normalized status back to schema-specific enum)
-    order.status = mapStatusToOriginal(status, source);
-
+    if (!status) return next(new AppError('Choose an order status',400));
+    const patch = {status:mapStatusToOriginal(status,source)};
     if (req.body.assignedTo !== undefined) {
-        order.assignedTo = req.body.assignedTo ? req.body.assignedTo : null;
+        if (req.body.assignedTo && !await require('../models/deliveryBoy').exists({_id:req.body.assignedTo,isActive:true}))
+            return next(new AppError('Select an active rider',400));
+        patch.assignedTo=req.body.assignedTo || null;
     }
-
-    if (source === 'new') {
-        if (adminNotes) {
-            if (!order.metadata) order.metadata = {};
-            order.metadata.adminNotes = adminNotes;
-            order.markModified('metadata');
-        }
-    } else {
-        if (adminNotes) order.adminNotes = adminNotes;
-    }
-
-    await order.save();
-
-    // Re-normalize for comparison inside the function
+    if (adminNotes) patch[source==='new' ? 'metadata.adminNotes':'adminNotes']=adminNotes;
+    order = await require('../services/deliveryStatus')(order.constructor,order,patch);
     const normalizedStatus = status.toUpperCase();
 
-    // ✅ Special handling: When order is Delivered, grant +50 loyalty tokens (₹5 cashback) to customer
-    if (normalizedStatus === 'DELIVERED') {
-        try {
-            const customerId = source === 'new' ? order.userId : (order.userId || order.customerId); // Depending on legacy/new schema
-            if (customerId) {
-                await User.findByIdAndUpdate(customerId, {
-                    $inc: { tokens: 50, unseenTokenRewards: 50 }
-                });
-            }
-        } catch (err) {
-            console.error('Error granting tokens on delivery:', err);
-        }
-    }
     // ✅ Send Status Update Email & Push Notification to Customer
     try {
         let customerEmail = order.metadata?.customerEmail;
@@ -1994,7 +1859,7 @@ exports.createManualOrder = catchAsync(async (req, res, next) => {
 
     const subtotal = processedItems.reduce((sum, it) => sum + (it.itemPrice * it.quantity), 0);
     const delCharge = Math.max(0, Number(deliveryCharge) || 0);
-    const disc = Math.max(0, Number(discount) || 0);
+    const disc = Math.min(subtotal + delCharge, Math.max(0, Number(discount) || 0));
     const finalPrice = Math.max(0, subtotal + delCharge - disc);
 
     // Generate unique order number (WA-XXXXXX)
@@ -2017,7 +1882,7 @@ exports.createManualOrder = catchAsync(async (req, res, next) => {
             country: 'India',
             locationLink: deliveryAddress.landmark ? `Landmark: ${deliveryAddress.landmark.trim()}` : ''
         },
-        area: deliveryAddress.area || 'Jaipur Central',
+        ...await require('../services/deliveryRouting').routeOrder(deliveryAddress,resolvedMealType,deliveryAddress.area),
         items: processedItems,
         deliveryCharge: delCharge,
         discount: disc,
@@ -2055,4 +1920,3 @@ exports.createManualOrder = catchAsync(async (req, res, next) => {
         data: formattedOrder
     });
 });
-

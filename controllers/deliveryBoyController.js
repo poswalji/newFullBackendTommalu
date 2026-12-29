@@ -75,19 +75,14 @@ exports.getAllDeliveryBoys = asyncHandler(async (req, res, next) => {
 
 // ✅ ADMIN: Update Delivery Boy
 exports.updateDeliveryBoy = asyncHandler(async (req, res, next) => {
-  const deliveryBoy = await DeliveryBoy.findByIdAndUpdate(req.params.id, req.body, {
-    new: true,
-    runValidators: true
-  });
-
-  if (!deliveryBoy) {
-    return next(new AppError('No delivery boy found with that ID', 404));
+  const deliveryBoy = await DeliveryBoy.findById(req.params.id);
+  if (!deliveryBoy) return next(new AppError('Rider not found',404));
+  for (const field of ['name','phone','isActive','password']) {
+    if (req.body[field] !== undefined && (field!=='password' || req.body[field]))
+      deliveryBoy[field]=req.body[field];
   }
-
-  res.status(200).json({
-    success: true,
-    data: deliveryBoy
-  });
+  await deliveryBoy.save();
+  res.json({success:true,data:{_id:deliveryBoy.id,name:deliveryBoy.name,phone:deliveryBoy.phone,isActive:deliveryBoy.isActive}});
 });
 
 // ✅ ADMIN: Deactivate Delivery Boy
@@ -106,3 +101,4 @@ exports.deactivateDeliveryBoy = asyncHandler(async (req, res, next) => {
     message: 'Delivery boy deactivated successfully'
   });
 });
+

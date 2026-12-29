@@ -4,13 +4,7 @@ const DailyDelivery = require('../models/dailyDeliverySchema');
 const Area = require('../models/area');
 
 // Helper to get Indian Date string 'YYYY-MM-DD'
-const getIndianDateString = (d = new Date()) => {
-  const dateInIst = new Date(d.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
-  const year = dateInIst.getFullYear();
-  const month = String(dateInIst.getMonth() + 1).padStart(2, '0');
-  const day = String(dateInIst.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-};
+const getIndianDateString = (d = new Date()) => new Date(+d + 19800000).toISOString().slice(0,10);
 
 // Helper to get start of day in UTC for a YYYY-MM-DD string
 const getStartOfDayFromDateString = (dateString) => {
@@ -25,141 +19,92 @@ const getStartOfDayFromDateString = (dateString) => {
  * @param {Date|string} dateInput - Optional date (defaults to today in IST)
  * @returns {Promise<{ dateString: string, generatedCount: number, existingCount: number, skippedCount: number }>}
  */
-const generateDailyTiffinDeliveries = async (dateInput) => {
-  try {
-    const dateString = typeof dateInput === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateInput)
-      ? dateInput
-      : getIndianDateString(dateInput ? new Date(dateInput) : new Date());
+const {routeTable,dayRange} = require('./deliveryRouting');
+const inProgress = new Map();
 
-    const targetDateStart = getStartOfDayFromDateString(dateString);
-    const targetDateEnd = new Date(`${dateString}T23:59:59.999Z`);
+async function generateDailyTiffinDeliveries(input) {
+  const dateString = typeof input === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input)
+    ? input : getIndianDateString(input ? new Date(input) : new Date());
+  dayRange(dateString);
+  if (dateString < getIndianDateString()) return {dateString,generatedCount:0,existingCount:0,skippedCount:0};
 
-    // Ensure default areas are seeded in the database if not present
-    await Area.seedDefaultAreas().catch(() => {});
-
-    // Find all active subscriptions where target date falls within startDate and endDate
-    const activeSubscriptions = await Subscription.find({
-      status: 'active',
-      startDate: { $lte: targetDateEnd },
-      endDate: { $gte: targetDateStart }
-    });
-
-    let generatedCount = 0;
-    let existingCount = 0;
-    let skippedCount = 0;
-
-    for (const sub of activeSubscriptions) {
-      // 1. Check if today is paused for this subscription
-      const isPaused = sub.pauseRequests?.some(req => {
-        if (req.status !== 'approved') return false;
-        const reqDateStr = getIndianDateString(req.date);
-        return reqDateStr === dateString;
-      });
-
-      if (isPaused) {
-        skippedCount++;
-        continue;
-      }
-
-      // 2. Check if whole day was marked skipped or cancelled in deliveryLogs
-      const isLoggedSkipped = sub.deliveryLogs?.some(log => {
-        const logDateStr = getIndianDateString(log.date);
-        return logDateStr === dateString && (log.status === 'skipped' || log.status === 'cancelled');
-      });
-
-      if (isLoggedSkipped) {
-        skippedCount++;
-        continue;
-      }
-
-      // 3. Determine meal slots based on planType ('lunch', 'dinner', 'both')
-      const slots = [];
-      const planType = (sub.planType || '').toLowerCase();
-      if (planType === 'lunch' || planType === 'both') {
-        slots.push('lunch');
-      }
-      if (planType === 'dinner' || planType === 'both') {
-        slots.push('dinner');
-      }
-
-      if (slots.length === 0) {
-        slots.push('lunch'); // Fallback default
-      }
-
-      // 4. Generate idempotent delivery entries for each slot
-      for (const slot of slots) {
-        // Check if delivery already exists for this subscription + dateString + slot
-        const existing = await DailyDelivery.findOne({
-          subscriptionId: sub._id,
-          dateString: dateString,
-          slot: slot
-        });
-
-        if (existing) {
-          existingCount++;
-          continue;
-        }
-
-        // Detect area dynamically from delivery address
-        const areaName = await Area.detectArea(sub.deliveryAddress);
-
-        try {
-          await DailyDelivery.create({
-            subscriptionId: sub._id,
-            userId: sub.userId || null,
-            customerName: sub.customerName,
-            mobileNumber: sub.mobileNumber,
-            date: targetDateStart,
-            dateString: dateString,
-            slot: slot,
-            status: 'scheduled',
-            planName: sub.planName || 'Daily Tiffin Plan',
-            quantity: sub.quantity || 1,
-            rotiPreference: sub.rotiPreference || 'Standard',
-            menuItems: [
-              {
-                name: `${sub.planName || 'Tiffin Thali'} (${slot.toUpperCase()})`,
-                quantity: sub.quantity || 1
-              }
-            ],
-            deliveryAddress: {
-              street: sub.deliveryAddress?.street || '',
-              landmark: sub.deliveryAddress?.landmark || '',
-              city: sub.deliveryAddress?.city || '',
-              pincode: sub.deliveryAddress?.pincode || '',
-              coordinates: sub.deliveryAddress?.coordinates || undefined
-            },
-            area: areaName,
-            deliverySequence: sub.deliverySequence || 0,
-            notes: sub.adminNotes || ''
-          });
-
-          generatedCount++;
-        } catch (createErr) {
-          // If duplicate key error (code 11000) occurred concurrently, count as existing
-          if (createErr.code === 11000) {
-            existingCount++;
-          } else {
-            console.error(`Failed to create daily delivery for sub ${sub._id}:`, createErr);
-          }
-        }
-      }
-    }
-
-    return {
-      dateString,
-      totalActiveSubscriptions: activeSubscriptions.length,
-      generatedCount,
-      existingCount,
-      skippedCount
-    };
-  } catch (error) {
-    console.error('Error generating daily tiffin deliveries:', error);
-    throw error;
+  if (!inProgress.has(dateString)) {
+    inProgress.set(dateString,generate(dateString).finally(()=>inProgress.delete(dateString)));
   }
-};
+  return inProgress.get(dateString);
+}
+
+async function generate(dateString) {
+  const date = getStartOfDayFromDateString(dateString);
+  const until = new Date(+date + 86400000);
+  await Area.seedDefaultAreas();
+  const [subscriptions,existing,resolve] = await Promise.all([
+    Subscription.find({status:'active',startDate:{$lt:until},endDate:{$gte:date}})
+      .select('userId customerName mobileNumber planType planName quantity rotiPreference deliveryAddress deliverySequence pauseRequests deliveryLogs').lean(),
+    DailyDelivery.find({dateString}).select('subscriptionId slot status skippedBySchedule').lean(),
+    routeTable()
+  ]);
+  const key = row => String(row.subscriptionId) + ':' + row.slot;
+  const current = new Map(existing.map(row=>[key(row),row]));
+  const wanted = new Set(), operations = [];
+  let skippedCount = 0, existingCount = 0, generatedCount = 0;
+  const onDay = x => x.date && getIndianDateString(x.date) === dateString;
+  for (const sub of subscriptions) {
+    if (sub.pauseRequests?.some(r=>r.status==='approved' && onDay(r))) { skippedCount++; continue; }
+    const slots = sub.planType === 'both' ? ['lunch','dinner'] : [sub.planType];
+    for (const slot of slots) {
+      if (!['lunch','dinner'].includes(slot) || sub.deliveryLogs?.some(l=>
+          onDay(l) && ['skipped','cancelled','paused','delivered'].includes(l.status) && (!l.deliverySlot || ['both',slot].includes(String(l.deliverySlot).toLowerCase())))) {
+        skippedCount++; continue;
+      }
+      const filter = {subscriptionId:sub._id,dateString,slot};
+      wanted.add(key(filter));
+      const prior = current.get(key(filter));
+      if (prior && !prior.skippedBySchedule) { existingCount++; continue; }
+      const {assignedTo,area} = resolve(sub.deliveryAddress,slot);
+      const quantity = sub.quantity || 1;
+      const data = {...filter,date,userId:sub.userId,customerName:sub.customerName,mobileNumber:sub.mobileNumber,
+        status:assignedTo ? 'assigned':'scheduled', assignedTo,deliveryBoyId:assignedTo,
+        assignedAt:assignedTo ? new Date():null, skippedBySchedule:false,area,
+        planName:sub.planName || 'Daily Tiffin Plan',quantity,rotiPreference:sub.rotiPreference,
+        menuItems:[{name:(sub.planName || 'Tiffin')+' ('+slot.toUpperCase()+')',quantity}],
+        deliveryAddress:sub.deliveryAddress, deliverySequence:sub.deliverySequence || 0};
+      operations.push({updateOne:prior ?
+        {filter:{_id:prior._id,status:'skipped',skippedBySchedule:true},update:{$set:data}} :
+        {filter,update:{$setOnInsert:data},upsert:true,timestamps:false}});
+      if (!prior) Object.assign(data,{createdAt:new Date(),updatedAt:new Date()});
+    }
+  }
+  // Suppress only unstarted, no-longer-eligible stops. Preserve history and in-flight work.
+  const obsolete = existing.filter(row=>!wanted.has(key(row)) && ['assigned','scheduled','pending','accepted'].includes(row.status));
+  if (operations.length) {
+    try {
+      const result = await DailyDelivery.bulkWrite(operations,{ordered:false});
+      generatedCount = result.upsertedCount + result.modifiedCount;
+    } catch (error) {
+      if (!error.writeErrors?.length || error.writeErrors.some(e=>e.code!==11000)) throw error;
+      generatedCount = error.result.upsertedCount + error.result.modifiedCount;
+    }
+    existingCount += operations.length - generatedCount;
+  }
+  if (obsolete.length) await DailyDelivery.updateMany({
+    _id:{$in:obsolete.map(x=>x._id)},status:{$in:['assigned','scheduled','pending','accepted']}
+  },{$set:{status:'skipped',skippedBySchedule:true,assignedTo:null,deliveryBoyId:null,assignedAt:null}});
+  return {dateString,totalActiveSubscriptions:subscriptions.length,generatedCount,existingCount,skippedCount};
+}
+
+// Coalesce reads from the dispatch screen and rider phones. Explicit generation bypasses the TTL.
+let refreshedDay, refreshedAt = 0;
+async function refreshToday() {
+  const date = getIndianDateString();
+  if (refreshedDay === date && Date.now()-refreshedAt < 15000) return;
+  await generateDailyTiffinDeliveries(date);
+  refreshedAt = Date.now();
+  refreshedDay = date;
+}
 
 module.exports = {
+  refreshToday,
   generateDailyTiffinDeliveries,
   getIndianDateString,
   getStartOfDayFromDateString

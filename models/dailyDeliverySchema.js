@@ -93,6 +93,7 @@ const dailyDeliverySchema = new mongoose.Schema({
         ref: 'DeliveryBoy',
         default: null
     },
+    skippedBySchedule: Boolean,
     assignedAt: {
         type: Date
     },

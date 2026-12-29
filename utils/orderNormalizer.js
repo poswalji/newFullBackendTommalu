@@ -1,3 +1,4 @@
+const {bill} = require('../services/adminSales');
 const mapStatus = (status) => {
     if (!status) return 'NEW';
     const s = status.toLowerCase();
@@ -97,6 +98,7 @@ const normalizeLegacyOrder = (o) => ({
     _id: o._id, // frontend expects _id
     id: o._id,
     source: 'legacy',
+    ...bill(o),
     orderNumber: o.orderNumber || o._id.toString().slice(-6).toUpperCase(),
     customer: {
         name: o.customerName || 'Unknown',
@@ -108,14 +110,14 @@ const normalizeLegacyOrder = (o) => ({
     mobileNumber: o.mobileNumber || 'Unknown',
     foodName: o.foodName || 'Homemade Item',
     quantity: o.quantity || 1,
-    finalAmount: o.finalAmount || o.totalAmount,
+    finalAmount: o.finalAmount ?? o.totalAmount,
 
     items: [{
         name: o.foodName || 'Homemade Item',
         quantity: o.quantity || 1,
         price: o.pricePerUnit || o.finalAmount
     }],
-    total: o.finalAmount,
+    total: o.finalAmount ?? o.totalAmount,
     deliveryCharge: o.deliveryCharge || 0,
     status: mapStatus(o.status),
     originalStatus: o.status,
@@ -154,6 +156,7 @@ const normalizeNewOrder = (o) => {
         _id: o._id, // frontend expects _id
         id: o._id,
         source: 'new',
+        ...bill(o),
         orderNumber: o.orderNumber || o._id.toString().slice(-6).toUpperCase(),
         customer: {
             name: o.customerName || o.metadata?.customerName || 'Unknown',
@@ -164,7 +167,7 @@ const normalizeNewOrder = (o) => {
         customerName: o.customerName || o.metadata?.customerName || 'Unknown',
         mobileNumber: o.customerPhone || o.metadata?.customerPhone || 'Unknown',
         foodName: simpleFoodName,
-        quantity: o.items?.[0]?.quantity || 1,
+        quantity: o.metadata?.plates || o.items?.filter(i => !/^extra roti/i.test(i.itemName)).reduce((n,i)=>n+i.quantity,0) || 1,
         finalAmount: o.finalPrice,
 
         items: items,

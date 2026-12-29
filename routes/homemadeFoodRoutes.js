@@ -8,6 +8,10 @@ const { protect, restrictTo, isLoggedIn } = require('../middleware/authMiddlewar
 router.get('/today', dailyMenuController.getTodayMenu);
 router.get('/plans', subscriptionPlanController.getPlans);
 router.post('/plans/purchase', isLoggedIn, subscriptionPlanController.purchaseSubscription);
+router.post('/prepare', isLoggedIn, (req, res, next) => {
+    req.prepareMeal = true;
+    next();
+}, dailyMenuController.placeOrder);
 router.post('/order', isLoggedIn, dailyMenuController.placeOrder);
 
 // Admin Routes (Protected)
@@ -33,6 +37,8 @@ router.patch('/:id', dailyMenuController.updateHomemadeFood);
 router.delete('/:id', dailyMenuController.deleteHomemadeFood);
 
 // Analytics
+router.get('/sales-report', dailyMenuController.salesReport);
+router.post('/orders/:id/cash-handover', dailyMenuController.recordCashHandover);
 router.get('/analytics', dailyMenuController.getAnalytics);
 
 // Orders

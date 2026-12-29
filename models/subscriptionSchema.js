@@ -29,6 +29,13 @@ const subscriptionSchema = new mongoose.Schema({
         ref: 'SubscriptionPlan',
         required: true
     },
+    renewedFrom: { type: mongoose.Schema.Types.ObjectId, ref: 'Subscription', index: true },
+    renewedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'Subscription' },
+    paymentMethod: String,
+    paymentStatus: String,
+    razorpayOrderId: String,
+    razorpayPaymentId: String,
+    tokensUsed: { type: Number, default: 0 },
     planName: String, // Snapshot of plan title
     price: Number,    // Snapshot of plan price
     planType: {
@@ -38,7 +45,7 @@ const subscriptionSchema = new mongoose.Schema({
     },
     duration: {
         type: Number,
-        default: 30, // Fixed as per requirement
+        default: 30, 
         required: true
     },
     status: {

@@ -81,6 +81,9 @@ const OrderSchema = new mongoose.Schema({
   discount: { type: Number, default: 0 },
   promoCode: { type: String },
   deliveryCharge: { type: Number, default: 0 },
+  couponDiscount: Number,
+  tokenDiscount: Number,
+  cashHandover: { type: mongoose.Schema.Types.Mixed },
   tokensUsed: { type: Number, default: 0 },
   finalPrice: { type: Number, required: true },
 
@@ -187,6 +190,10 @@ const OrderSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 // ✅ Index for fast delivery boy assignment queries
+OrderSchema.index({ 'metadata.isHomemade': 1, createdAt: -1, _id: -1 });
+OrderSchema.index({ source: 1, createdAt: -1 });
+OrderSchema.index({ createdAt:-1 });
+OrderSchema.index({userId:1,createdAt:-1,_id:-1});
 OrderSchema.index({ area: 1, assignedTo: 1 });
 OrderSchema.index({ assignedTo: 1, createdAt: -1 });
 

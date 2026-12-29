@@ -1,3 +1,5 @@
+const {dayRange,closed} = require('../services/deliveryRouting');
+const changeBatch = require('../services/dispatchBatch');
 const mongoose = require('mongoose');
 const Order = require('../models/orderSchema');
 const { HomemadeFoodOrder } = require('../models/homemadeFood');
@@ -33,18 +35,14 @@ exports.getUnifiedDispatch = asyncHandler(async (req, res, next) => {
   // Determine query date (default: today in Indian Standard Time)
   const todayIstString = getIndianDateString(new Date());
   const selectedDateString = date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : todayIstString;
-  const startOfDay = getStartOfDayFromDateString(selectedDateString);
-  const endOfDay = new Date(`${selectedDateString}T23:59:59.999Z`);
-
-  // Automatically trigger tiffin generation for the selected date if today or future
-  try {
+  const range = dayRange(selectedDateString);
+  if (type !== 'daily' && selectedDateString === todayIstString)
+    await require('../services/tiffinDeliveryService').refreshToday();
+  if (type !== 'daily' && selectedDateString > todayIstString)
     await generateDailyTiffinDeliveries(selectedDateString);
-  } catch (genErr) {
-    console.error('Warning: Auto-tiffin generation encountered an error:', genErr);
-  }
 
   // Fetch all active delivery boys for population and fast rider lookup
-  const deliveryBoys = await DeliveryBoy.find().lean();
+  const deliveryBoys = await DeliveryBoy.find().select('name phone isActive').lean();
   const riderMap = new Map();
   deliveryBoys.forEach(b => riderMap.set(b._id.toString(), b));
 
@@ -52,12 +50,12 @@ exports.getUnifiedDispatch = asyncHandler(async (req, res, next) => {
   let dailyOrdersList = [];
   if (type === 'all' || type === 'daily') {
     const orderQuery = {
-      createdAt: { $gte: startOfDay, $lte: endOfDay },
+      createdAt: range,
       isSubscription: { $ne: true } // Subscriptions are represented via DailyDelivery
     };
 
     const legacyOrderQuery = {
-      createdAt: { $gte: startOfDay, $lte: endOfDay }
+      createdAt: range
     };
 
     const [newOrders, legacyOrders] = await Promise.all([
@@ -101,7 +99,7 @@ exports.getUnifiedDispatch = asyncHandler(async (req, res, next) => {
           pincode: o.deliveryAddress?.pincode || '',
           locationLink: o.deliveryAddress?.locationLink || ''
         },
-        area: o.area && o.area !== 'other' ? o.area : (o.deliveryAddress?.city || 'Area Not Assigned'),
+        area: o.area && !['other','Area Not Assigned'].includes(o.area) ? o.area : (o.metadata?.area || o.deliveryAddress?.city || 'Area Not Assigned'),
         timeSlot: (o.timeSlot || o.metadata?.mealType || 'lunch').toLowerCase(),
         amount: o.finalPrice || 0,
         paymentMethod: o.paymentMethod || 'cash_on_delivery',
@@ -112,7 +110,7 @@ exports.getUnifiedDispatch = asyncHandler(async (req, res, next) => {
         status: (o.status || 'Pending').toLowerCase(),
         rawStatus: o.status || 'Pending',
         items: itemsSummary,
-        quantity: itemsSummary.reduce((sum, item) => sum + (item.quantity || 1), 0),
+        quantity: o.metadata?.plates || itemsSummary.reduce((sum, item) => sum + (item.quantity || 1), 0),
         specialInstructions: o.metadata?.specialInstructions || o.notes || o.metadata?.orderedItems || o.specialInstructions || '',
         createdAt: o.createdAt,
         deliveryDate: selectedDateString,
@@ -167,11 +165,11 @@ exports.getUnifiedDispatch = asyncHandler(async (req, res, next) => {
   let tiffinDeliveriesList = [];
   if (type === 'all' || type === 'tiffin') {
     const tiffinQuery = {
-      dateString: selectedDateString
+      dateString: selectedDateString, status: { $ne:'skipped' }
     };
 
     const tiffins = await DailyDelivery.find(tiffinQuery)
-      .populate('subscriptionId')
+      .populate('subscriptionId','customerName mobileNumber planName deliveryAddress quantity rotiPreference')
       .populate('userId', 'name phone email')
       .sort({ createdAt: -1 })
       .lean();
@@ -322,12 +320,12 @@ exports.getUnifiedDispatch = asyncHandler(async (req, res, next) => {
     if (a.timeSlot === 'lunch' && b.timeSlot === 'dinner') return -1;
     if (a.timeSlot === 'dinner' && b.timeSlot === 'lunch') return 1;
 
-    return new Date(b.createdAt) - new Date(a.createdAt);
+    return new Date(b.createdAt) - new Date(a.createdAt) || a.id.localeCompare(b.id);
   });
 
   // Pagination
   const p = Math.max(1, parseInt(page) || 1);
-  const l = Math.max(1, parseInt(limit) || 100);
+  const l = Math.min(200,Math.max(1,parseInt(limit) || 100));
   const totalRecords = filtered.length;
   const paginatedDeliveries = filtered.slice((p - 1) * l, p * l);
 
@@ -380,122 +378,10 @@ exports.bulkAssignDeliveries = asyncHandler(async (req, res, next) => {
     return next(new AppError(`Cannot assign deliveries to inactive rider (${rider.name}). Please activate rider first.`, 400));
   }
 
-  // 3. Inspect target deliveries to verify eligibility
-  const orderIds = [];
-  const legacyIds = [];
-  const tiffinIds = [];
-
-  deliveries.forEach(d => {
-    const id = d.id || d.deliveryId;
-    if (!id) return;
-    if (d.sourceModel === 'Order' || d.type === 'daily') {
-      orderIds.push(id);
-    } else if (d.sourceModel === 'HomemadeFoodOrder') {
-      legacyIds.push(id);
-    } else if (d.sourceModel === 'DailyDelivery' || d.type === 'tiffin') {
-      tiffinIds.push(id);
-    }
-  });
-
-  // Query existing records to inspect state
-  const [existingOrders, existingLegacy, existingTiffins] = await Promise.all([
-    orderIds.length ? Order.find({ _id: { $in: orderIds } }) : [],
-    legacyIds.length ? HomemadeFoodOrder.find({ _id: { $in: legacyIds } }) : [],
-    tiffinIds.length ? DailyDelivery.find({ _id: { $in: tiffinIds } }) : []
-  ]);
-
-  const allItems = [...existingOrders, ...existingLegacy, ...existingTiffins];
-
-  // 4. Check for already DELIVERED orders: Delivered orders MUST NOT be reassigned!
-  const alreadyDelivered = allItems.filter(item => (item.status || '').toLowerCase() === 'delivered');
-  if (alreadyDelivered.length > 0) {
-    return next(new AppError(`Cannot reassign ${alreadyDelivered.length} delivery(ies) that have already been successfully delivered!`, 400));
-  }
-
-  // 5. Check for already ASSIGNED orders to a DIFFERENT rider
-  const assignedToOthers = allItems.filter(item => {
-    const currentRider = item.assignedTo || item.deliveryBoyId;
-    return currentRider && currentRider.toString() !== deliveryBoyId;
-  });
-
-  if (assignedToOthers.length > 0 && !confirmReassign) {
-    return res.status(200).json({
-      success: false,
-      requiresConfirmation: true,
-      alreadyAssignedCount: assignedToOthers.length,
-      message: `${assignedToOthers.length} selected delivery(ies) are currently assigned to another rider. Do you want to reassign them to ${rider.name}?`,
-      targetRiderName: rider.name
-    });
-  }
-
-  // 6. Perform Safe Bulk Assignment with Sequence (Admin assigned order)
-  const now = new Date();
-  let assignedCount = 0;
-
-  // Build sequence map from deliveries input (array order or explicit deliverySequence)
-  const sequenceMap = new Map();
-  deliveries.forEach((d, idx) => {
-    const id = (typeof d === 'string') ? d : (d.id || d.deliveryId);
-    if (!id) return;
-    const explicitSeq = (typeof d === 'object' && d.deliverySequence !== undefined && d.deliverySequence !== null) 
-      ? Number(d.deliverySequence) 
-      : 0;
-    const finalSeq = explicitSeq > 0 ? explicitSeq : (idx + 1);
-    sequenceMap.set(id.toString(), finalSeq);
-  });
-
-  // A. Update Orders
-  if (existingOrders.length > 0) {
-    for (const order of existingOrders) {
-      order.assignedTo = rider._id;
-      order.assignedAt = now;
-      if (sequenceMap.has(order._id.toString())) {
-        order.deliverySequence = sequenceMap.get(order._id.toString());
-      }
-      // Advance status to OutForDelivery if currently Pending / Confirmed / Preparing / Ready
-      const currentSt = (order.status || '').toLowerCase();
-      if (['pending', 'confirmed', 'preparing', 'ready', 'accepted'].includes(currentSt)) {
-        order.status = 'OutForDelivery';
-      }
-      await order.save();
-      assignedCount++;
-    }
-  }
-
-  // B. Update Legacy Orders
-  if (existingLegacy.length > 0) {
-    for (const legacy of existingLegacy) {
-      legacy.assignedTo = rider._id;
-      legacy.assignedAt = now;
-      if (sequenceMap.has(legacy._id.toString())) {
-        legacy.deliverySequence = sequenceMap.get(legacy._id.toString());
-      }
-      const currentSt = (legacy.status || '').toLowerCase();
-      if (['pending', 'confirmed', 'preparing', 'ready', 'accepted'].includes(currentSt)) {
-        legacy.status = 'out_for_delivery';
-      }
-      await legacy.save();
-      assignedCount++;
-    }
-  }
-
-  // C. Update Daily Tiffin Deliveries
-  if (existingTiffins.length > 0) {
-    for (const tiffin of existingTiffins) {
-      tiffin.assignedTo = rider._id;
-      tiffin.deliveryBoyId = rider._id;
-      tiffin.assignedAt = now;
-      if (sequenceMap.has(tiffin._id.toString())) {
-        tiffin.deliverySequence = sequenceMap.get(tiffin._id.toString());
-      }
-      const currentSt = (tiffin.status || '').toLowerCase();
-      if (['scheduled', 'pending'].includes(currentSt)) {
-        tiffin.status = 'assigned';
-      }
-      await tiffin.save();
-      assignedCount++;
-    }
-  }
+  const {count:assignedCount,conflicts} = await changeBatch(deliveries,'assign',rider,confirmReassign);
+  if (conflicts) return res.json({success:false,requiresConfirmation:true,
+    alreadyAssignedCount:conflicts,targetRiderName:rider.name,
+    message:conflicts+' stops belong to another rider. Confirm reassignment.'});
 
   res.status(200).json({
     success: true,
@@ -518,46 +404,7 @@ exports.bulkUnassignDeliveries = asyncHandler(async (req, res, next) => {
     return next(new AppError('Please select deliveries to unassign', 400));
   }
 
-  const orderIds = [];
-  const legacyIds = [];
-  const tiffinIds = [];
-
-  deliveries.forEach(d => {
-    const id = d.id || d.deliveryId;
-    if (!id) return;
-    if (d.sourceModel === 'Order' || d.type === 'daily') orderIds.push(id);
-    else if (d.sourceModel === 'HomemadeFoodOrder') legacyIds.push(id);
-    else if (d.sourceModel === 'DailyDelivery' || d.type === 'tiffin') tiffinIds.push(id);
-  });
-
-  let unassignedCount = 0;
-
-  // Unassign Orders (skip already delivered)
-  if (orderIds.length > 0) {
-    const resOrders = await Order.updateMany(
-      { _id: { $in: orderIds }, status: { $ne: 'Delivered' } },
-      { $set: { assignedTo: null, status: 'Confirmed' }, $unset: { assignedAt: 1 } }
-    );
-    unassignedCount += resOrders.modifiedCount || 0;
-  }
-
-  // Unassign Legacy Orders
-  if (legacyIds.length > 0) {
-    const resLegacy = await HomemadeFoodOrder.updateMany(
-      { _id: { $in: legacyIds }, status: { $ne: 'delivered' } },
-      { $set: { assignedTo: null, status: 'confirmed' }, $unset: { assignedAt: 1 } }
-    );
-    unassignedCount += resLegacy.modifiedCount || 0;
-  }
-
-  // Unassign Daily Tiffin Deliveries
-  if (tiffinIds.length > 0) {
-    const resTiffins = await DailyDelivery.updateMany(
-      { _id: { $in: tiffinIds }, status: { $ne: 'delivered' } },
-      { $set: { assignedTo: null, deliveryBoyId: null, status: 'scheduled' }, $unset: { assignedAt: 1 } }
-    );
-    unassignedCount += resTiffins.modifiedCount || 0;
-  }
+  const {count:unassignedCount}=await changeBatch(deliveries,'unassign');
 
   res.status(200).json({
     success: true,
@@ -577,14 +424,11 @@ exports.assignDeliveryArea = asyncHandler(async (req, res, next) => {
   }
 
   const cleanArea = area.trim();
-
-  if (sourceModel === 'DailyDelivery') {
-    await DailyDelivery.findByIdAndUpdate(id, { area: cleanArea });
-  } else if (sourceModel === 'HomemadeFoodOrder') {
-    await HomemadeFoodOrder.findByIdAndUpdate(id, { area: cleanArea });
-  } else {
-    await Order.findByIdAndUpdate(id, { area: cleanArea });
-  }
+  const Model = sourceModel==='DailyDelivery' ? DailyDelivery : sourceModel==='HomemadeFoodOrder' ? HomemadeFoodOrder : Order;
+  const original = await Model.findById(id).select('status').lean();
+  if (!original || closed(original.status)) return next(new AppError('Delivery cannot be moved',409));
+  const saved = await Model.updateOne({_id:id,status:original.status},{$set:{area:cleanArea}});
+  if (!saved.matchedCount) return next(new AppError('Delivery changed. Refresh the list.',409));
 
   res.status(200).json({
     success: true,
@@ -599,27 +443,28 @@ exports.assignDeliveryArea = asyncHandler(async (req, res, next) => {
 
 // GET all areas with real-time delivery counts
 exports.getAllAreas = asyncHandler(async (req, res, next) => {
-  await Area.seedDefaultAreas().catch(() => {});
+  await Area.seedDefaultAreas();
 
   const areas = await Area.find().sort({ name: 1 }).lean();
 
-  const todayIstString = getIndianDateString(new Date());
-  const startOfDay = getStartOfDayFromDateString(todayIstString);
-  const endOfDay = new Date(`${todayIstString}T23:59:59.999Z`);
-
-  // Fetch today's orders & tiffins to compute real area stats
-  const [dailyOrders, tiffinDeliveries] = await Promise.all([
-    Order.find({ createdAt: { $gte: startOfDay, $lte: endOfDay } }).select('area assignedTo status').lean(),
-    DailyDelivery.find({ dateString: todayIstString }).select('area assignedTo status').lean()
+  const dateString = req.query.date || getIndianDateString(new Date());
+  const range = dayRange(dateString);
+  if (dateString === getIndianDateString()) await require('../services/tiffinDeliveryService').refreshToday();
+  const projection = 'area assignedTo status deliveryAddress.city';
+  const daily = { createdAt:range,isSubscription:{$ne:true} };
+  const groups = await Promise.all([
+    Order.find(daily).select(projection+' metadata.area').lean(),
+    HomemadeFoodOrder.find({createdAt:range}).select(projection).lean(),
+    DailyDelivery.find({ dateString,status:{$ne:'skipped'} }).select(projection).lean()
   ]);
-
-  const allItems = [...dailyOrders, ...tiffinDeliveries];
+  const allItems=groups.flat();
 
   // Calculate real area stats
   const areaStatsMap = new Map();
 
   allItems.forEach(item => {
-    const itemArea = (item.area || 'Area Not Assigned').trim();
+    const itemArea = (item.area && !['other','Area Not Assigned'].includes(item.area)
+      ? item.area : item.metadata?.area || item.deliveryAddress?.city || 'Area Not Assigned').trim().toLowerCase();
     if (!areaStatsMap.has(itemArea)) {
       areaStatsMap.set(itemArea, {
         total: 0,
@@ -645,7 +490,7 @@ exports.getAllAreas = asyncHandler(async (req, res, next) => {
 
   const enrichedAreas = areas.map(a => {
     const key = a.displayName || a.name;
-    const stats = areaStatsMap.get(key) || areaStatsMap.get(a.name) || {
+    const stats = areaStatsMap.get(key.toLowerCase()) || areaStatsMap.get(a.name.toLowerCase()) || {
       total: 0,
       unassigned: 0,
       assigned: 0,
@@ -658,6 +503,7 @@ exports.getAllAreas = asyncHandler(async (req, res, next) => {
       name: a.name,
       displayName: a.displayName || a.name,
       isActive: a.isActive,
+      lunchRider:a.lunchRider || null, dinnerRider:a.dinnerRider || null,
       deliveryLocations: a.deliveryLocations || [],
       pincodes: a.pincodes || [],
       description: a.description || '',
@@ -672,7 +518,7 @@ exports.getAllAreas = asyncHandler(async (req, res, next) => {
   });
 
   // Also include "Area Not Assigned" count if present
-  const unassignedAreaStats = areaStatsMap.get('Area Not Assigned') || {
+  const unassignedAreaStats = areaStatsMap.get('area not assigned') || {
     total: 0,
     unassigned: 0,
     assigned: 0,
@@ -761,6 +607,13 @@ exports.updateArea = asyncHandler(async (req, res, next) => {
     area.isActive = isActive;
   }
 
+  for (const field of ['lunchRider','dinnerRider']) {
+    if (req.body[field] === undefined) continue;
+    const riderId=req.body[field];
+    if (riderId && !await DeliveryBoy.exists({_id:riderId,isActive:true}))
+      return next(new AppError('Select an active rider',400));
+    area[field]=riderId || null;
+  }
   await area.save();
 
   res.status(200).json({
@@ -792,28 +645,26 @@ exports.getRiderPerformance = asyncHandler(async (req, res, next) => {
   const { date } = req.query;
   const todayIstString = getIndianDateString(new Date());
   const selectedDateString = date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : todayIstString;
-  const startOfDay = getStartOfDayFromDateString(selectedDateString);
-  const endOfDay = new Date(`${selectedDateString}T23:59:59.999Z`);
-
-  const deliveryBoys = await DeliveryBoy.find().lean();
-
-  // Query today's orders & tiffins assigned to any rider
-  const [dailyOrders, tiffins] = await Promise.all([
-    Order.find({
-      assignedTo: { $ne: null },
-      createdAt: { $gte: startOfDay, $lte: endOfDay }
-    }).select('assignedTo status area deliveredTime').lean(),
-    DailyDelivery.find({
-      assignedTo: { $ne: null },
-      dateString: selectedDateString
-    }).select('assignedTo status area deliveredAt').lean()
+  const range=dayRange(selectedDateString);
+  if (selectedDateString === todayIstString) await require('../services/tiffinDeliveryService').refreshToday();
+  const projection='assignedTo status area';
+  const assignedTo={$ne:null};
+  const [deliveryBoys,orders,legacy,tiffins]=await Promise.all([
+    DeliveryBoy.find().select('name phone isActive').lean(),
+    Order.find({assignedTo,createdAt:range,isSubscription:{$ne:true}}).select(projection).lean(),
+    HomemadeFoodOrder.find({assignedTo,createdAt:range}).select(projection).lean(),
+    DailyDelivery.find({assignedTo,dateString:selectedDateString,status:{$ne:'skipped'}}).select(projection).lean()
   ]);
-
-  const allAssigned = [...dailyOrders, ...tiffins];
+  const byRider=new Map();
+  for (const item of [...orders,...legacy,...tiffins]) {
+    const id=String(item.assignedTo);
+    if (!byRider.has(id)) byRider.set(id,[]);
+    byRider.get(id).push(item);
+  }
 
   const riderStats = deliveryBoys.map(rider => {
     const riderIdStr = rider._id.toString();
-    const myDeliveries = allAssigned.filter(d => d.assignedTo && d.assignedTo.toString() === riderIdStr);
+    const myDeliveries = byRider.get(riderIdStr) || [];
 
     const total = myDeliveries.length;
     const delivered = myDeliveries.filter(d => (d.status || '').toLowerCase() === 'delivered').length;
@@ -858,6 +709,7 @@ exports.getRiderPerformance = asyncHandler(async (req, res, next) => {
 // =========================================================================
 exports.triggerTiffinGeneration = asyncHandler(async (req, res, next) => {
   const { date } = req.body;
+  if (date && date < getIndianDateString()) return next(new AppError('Past deliveries are read only',400));
   const result = await generateDailyTiffinDeliveries(date);
 
   res.status(200).json({
@@ -877,23 +729,7 @@ exports.updateDeliverySequence = asyncHandler(async (req, res, next) => {
     return next(new AppError('Please provide delivery sequences to update', 400));
   }
 
-  let updatedCount = 0;
-  for (const item of sequences) {
-    const id = item.id || item.deliveryId;
-    const seq = Math.max(0, Number(item.deliverySequence) || 0);
-    if (!id) continue;
-
-    if (item.sourceModel === 'DailyDelivery') {
-      await DailyDelivery.findByIdAndUpdate(id, { deliverySequence: seq });
-      updatedCount++;
-    } else if (item.sourceModel === 'HomemadeFoodOrder') {
-      await HomemadeFoodOrder.findByIdAndUpdate(id, { deliverySequence: seq });
-      updatedCount++;
-    } else {
-      await Order.findByIdAndUpdate(id, { deliverySequence: seq });
-      updatedCount++;
-    }
-  }
+  const {count:updatedCount}=await changeBatch(sequences,'sequence');
 
   res.status(200).json({
     success: true,
@@ -901,3 +737,4 @@ exports.updateDeliverySequence = asyncHandler(async (req, res, next) => {
     data: { updatedCount }
   });
 });
+

@@ -16,110 +16,27 @@ const notificationService = require('../services/notificationService');
 // 1. Subscription Requests (Public/User)
 // ==========================================
 
-exports.createSubscriptionRequest = catchAsync(async (req, res, next) => {
-    const {
-        planId,
-        customerName,
-        mobileNumber,
-        deliveryAddress,
-        startDate,
-        quantity,
-        rotiPreference,
-        referralCode,
-        redeemTokens
-    } = req.body;
+const { submit, ledger } = require('./subscriptionCheckout');
+const { today, day, DAY, period } = require('../services/subscriptionDates');
+exports.createSubscriptionRequest = catchAsync(submit);
 
-    // 1. Validate Plan
-    const plan = await SubscriptionPlan.findById(planId);
-    if (!plan) {
-        return next(new AppError('Invalid Subscription Plan ID', 400));
-    }
-
-    // Calculate End Date
-    const start = new Date(startDate);
-    const end = new Date(start);
-    const duration = 30; // Default or fetch from plan logic
-    end.setDate(start.getDate() + duration);
-
-    let finalPrice = plan.price;
-    let appliedReferralCode = undefined;
-    let referralDiscount = 0;
-    let referrerId = undefined;
-    let campaign = null;
-
-    // 2. Validate Referral Code
-    if (referralCode && req.user) {
-        campaign = await ReferralCampaign.findOne({ isActive: true });
-        if (campaign) {
-            const referrer = await User.findOne({ referralCode: referralCode.toUpperCase() });
-            const previousSub = await Subscription.findOne({ userId: req.user._id });
-            const existingPending = await Referral.findOne({ referredUserId: req.user._id });
-
-            if (referrer && referrer._id.toString() !== req.user._id.toString() && !previousSub && !existingPending) {
-                appliedReferralCode = referralCode.toUpperCase();
-                referralDiscount = campaign.newSubscriberDiscount;
-                finalPrice = Math.max(0, finalPrice - referralDiscount);
-                referrerId = referrer._id;
-            }
+// Shift scheduled renewal dates when an approved day off extends an earlier term.
+async function savePeriod(subscription) {
+    await mongoose.connection.transaction(async session => {
+        await subscription.save({ session });
+        let parent = subscription;
+        while (parent.renewedBy) {
+            const child = await Subscription.findById(parent.renewedBy).session(session);
+            if (!child || !['active','pending'].includes(child.status) ||
+                day(child.startDate) > day(parent.endDate)) break;
+            const offset = day(parent.endDate) + DAY - day(child.startDate);
+            child.startDate = new Date(+child.startDate + offset);
+            child.endDate = new Date(+child.endDate + offset);
+            await child.save({ session });
+            parent = child;
         }
-    }
-
-    // 3. Redeem Tokens (Tommalu Tokens)
-    if (redeemTokens && req.user) {
-        const user = await User.findById(req.user._id);
-        if (user && user.tokens > 0) {
-            // Apply token discount (10 tokens = 1 INR)
-            const tokenValueInRupees = user.tokens / 10;
-            const discountApplied = Math.min(finalPrice, tokenValueInRupees);
-            
-            finalPrice -= discountApplied;
-            
-            // We'll leave the deduction for when the admin Approves it to prevent edge cases.
-            // Wait, we need to pass `redeemedTokens` to the model.
-            // Let's add it to adminNotes or a new field, for now just note it.
-        }
-    }
-
-    // 4. Create Subscription (Pending)
-    const subscription = await Subscription.create({
-        userId: req.user ? req.user._id : undefined,
-        customerName,
-        mobileNumber,
-        deliveryAddress,
-        planId: plan._id,
-        planName: plan.title,
-        price: finalPrice, // Discounted price
-        planType: plan.planType,
-        startDate: start,
-        endDate: end,
-        duration: duration,
-        quantity,
-        rotiPreference,
-        appliedReferralCode,
-        referralDiscount,
-        status: 'pending'
     });
-
-    // 5. Create Pending Referral record if applicable
-    if (referrerId && campaign) {
-        await Referral.create({
-            referrerId: referrerId,
-            referredUserId: req.user._id,
-            subscriptionId: subscription._id,
-            referralCodeUsed: appliedReferralCode,
-            campaignId: campaign._id,
-            referrerRewardAmount: campaign.referrerReward,
-            refereeDiscountAmount: campaign.newSubscriberDiscount,
-            status: 'pending'
-        });
-    }
-
-    res.status(201).json({
-        success: true,
-        message: 'Subscription request submitted successfully',
-        data: subscription
-    });
-});
+}
 
 exports.getMySubscriptionRequests = catchAsync(async (req, res, next) => {
     const requests = await Subscription.find({ userId: req.user._id, status: 'pending' }).sort({ createdAt: -1 });
@@ -159,6 +76,8 @@ exports.approveSubscriptionRequest = catchAsync(async (req, res, next) => {
         if (!subscription) throw new AppError('Subscription not found', 404);
         if (subscription.status !== 'pending') throw new AppError('Subscription already processed', 400);
 
+        const prior = subscription.renewedFrom && await Subscription.findById(subscription.renewedFrom).session(session);
+        Object.assign(subscription, period(subscription.duration, prior?.endDate, Math.max(today(),day(subscription.startDate))));
         subscription.status = 'active';
         await subscription.save({ session });
 
@@ -208,7 +127,7 @@ exports.approveSubscriptionRequest = catchAsync(async (req, res, next) => {
         notificationService.createNotification({
             userId: subscription.userId,
             title: 'Subscription Approved',
-            message: 'Your subscription request has been approved and is now active.',
+            message: 'Subscription approved. First service date ' + subscription.startDate.toISOString().slice(0,10),
             type: 'general',
             relatedId: subscription._id,
             relatedModel: 'Subscription'
@@ -235,13 +154,18 @@ exports.rejectSubscriptionRequest = catchAsync(async (req, res, next) => {
     
     let subscription;
     try {
-        subscription = await Subscription.findByIdAndUpdate(
-            id,
-            { status: 'rejected', adminNotes: reason },
-            { new: true, session }
-        );
-
-        if (!subscription) throw new AppError('Subscription not found', 404);
+        subscription = await Subscription.findOne({ _id:id, status:'pending' }).session(session);
+        if (!subscription) throw new AppError('Request already processed',409);
+        subscription.status = 'rejected';
+        subscription.adminNotes = reason;
+        if (subscription.razorpayPaymentId) subscription.paymentStatus = 'refund_required';
+        if (subscription.tokensUsed) await ledger(subscription.userId, subscription._id, subscription.tokensUsed, session);
+        if (subscription.renewedFrom) await require('../models/mealCheckout').updateOne(
+            { orderId:subscription._id }, { $unset:{renewalFor:1} }, {session});
+        if (subscription.renewedFrom) await Subscription.updateOne(
+            { _id: subscription.renewedFrom, renewedBy: subscription._id },
+            { $unset:{ renewedBy:1 } },{ session });
+        await subscription.save({ session });
 
         // Reject pending referral
         const pendingReferral = await Referral.findOne({ 
@@ -286,7 +210,7 @@ exports.getAllActiveSubscriptions = catchAsync(async (req, res, next) => {
     // Setting time to start of day for accurate comparison if needed, or just use exact time
     await Subscription.updateMany({
         status: 'active',
-        endDate: { $lt: currentDate }
+        endDate: { $lt: new Date(today()) }
     }, {
         $set: { status: 'expired' }
     });
@@ -334,10 +258,10 @@ exports.updateSubscriptionPeriod = catchAsync(async (req, res, next) => {
     // Recalculate duration if both present or just for sanity
     const start = new Date(subscription.startDate);
     const end = new Date(subscription.endDate);
-    const diffTime = Math.abs(end - start);
-    subscription.duration = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-
-    await subscription.save();
+    if (day(end) < day(start)) return next(new AppError('Invalid date range',400));
+    subscription.duration = 1 + (day(end) - day(start)) / DAY;
+    subscription.endDate = new Date(day(end) + DAY - 1);
+    await savePeriod(subscription);
 
     // 🔔 Notification
     notificationService.createNotification({
@@ -404,7 +328,10 @@ exports.updateSubscriptionPrice = catchAsync(async (req, res, next) => {
 // Toggle Status (Pause/Resume/Cancel)
 exports.updateSubscriptionStatus = catchAsync(async (req, res, next) => {
     const { id } = req.params;
-    const { status, adminNotes } = req.body; // active, paused, cancelled
+    const { status, adminNotes } = req.body;
+    const pending = await Subscription.exists({ _id:id, status:'pending' });
+    if (pending && status === 'active') return exports.approveSubscriptionRequest(req,res,next);
+    if (pending && status === 'cancelled') return exports.rejectSubscriptionRequest(req,res,next);
 
     const session = await mongoose.startSession();
     session.startTransaction();
@@ -594,8 +521,7 @@ exports.adminAddPause = catchAsync(async (req, res, next) => {
     const newEndDate = new Date(subscription.endDate);
     newEndDate.setDate(newEndDate.getDate() + 1);
     subscription.endDate = newEndDate;
-
-    await subscription.save();
+    await savePeriod(subscription);
 
     res.status(200).json({
         success: true,
@@ -614,7 +540,7 @@ exports.getUserSubscriptions = catchAsync(async (req, res, next) => {
     await Subscription.updateMany({
         userId: req.user._id,
         status: 'active',
-        endDate: { $lt: currentDate }
+        endDate: { $lt: new Date(today()) }
     }, {
         $set: { status: 'expired' }
     });
@@ -677,8 +603,7 @@ exports.approvePauseRequest = catchAsync(async (req, res, next) => {
     const newEndDate = new Date(subscription.endDate);
     newEndDate.setDate(newEndDate.getDate() + 1);
     subscription.endDate = newEndDate;
-
-    await subscription.save();
+    await savePeriod(subscription);
 
     // Notification
     notificationService.createNotification({
@@ -761,53 +686,18 @@ exports.createManualSubscription = catchAsync(async (req, res, next) => {
         return next(new AppError('Plan type must be lunch, dinner, or both', 400));
     }
 
-    let resolvedPlanId = planId;
-    let resolvedPlanTitle = planName;
-    let resolvedPrice = Number(price);
-
-    if (planId && mongoose.Types.ObjectId.isValid(planId)) {
-        const plan = await SubscriptionPlan.findById(planId);
-        if (plan) {
-            resolvedPlanTitle = resolvedPlanTitle || plan.title;
-            if (isNaN(resolvedPrice) || resolvedPrice <= 0) {
-                resolvedPrice = plan.price;
-            }
-        }
-    }
-
-    if (!resolvedPlanId) {
-        const existingPlan = await SubscriptionPlan.findOne({ planType, isActive: true }) || await SubscriptionPlan.findOne({ isActive: true });
-        if (existingPlan) {
-            resolvedPlanId = existingPlan._id;
-            resolvedPlanTitle = resolvedPlanTitle || existingPlan.title;
-            if (isNaN(resolvedPrice) || resolvedPrice <= 0) {
-                resolvedPrice = existingPlan.price;
-            }
-        } else {
-            const defaultPlan = await SubscriptionPlan.create({
-                planType,
-                title: resolvedPlanTitle || `${planType.toUpperCase()} 30-Day Tiffin Plan`,
-                description: 'Home Cooked Meal Plan (WhatsApp / Offline)',
-                price: !isNaN(resolvedPrice) && resolvedPrice > 0 ? resolvedPrice : (planType === 'both' ? 4500 : 2400)
-            });
-            resolvedPlanId = defaultPlan._id;
-            resolvedPlanTitle = defaultPlan.title;
-            if (isNaN(resolvedPrice) || resolvedPrice <= 0) resolvedPrice = defaultPlan.price;
-        }
-    }
-
-    if (isNaN(resolvedPrice) || resolvedPrice <= 0) {
-        resolvedPrice = planType === 'both' ? 4500 : 2400;
-    }
-
-    const start = startDate ? new Date(startDate) : new Date();
-    start.setHours(0, 0, 0, 0);
-
-    const dur = Math.max(1, Number(duration) || 30);
-    const end = new Date(start);
-    end.setDate(start.getDate() + dur - 1);
-    end.setHours(23, 59, 59, 999);
-
+    const dur = Number(duration);
+    if (!Number.isInteger(dur) || dur < 1 || dur > 365) return next(new AppError('Invalid duration',400));
+    const plans = await SubscriptionPlan.find({ planType, isActive:true });
+    let plan = plans.find(p => (!planId || String(p._id) === String(planId)) && p.duration === dur);
+    let resolvedPrice = Number(price) || (plan?.price || 0) * Math.max(1,Number(quantity)||1);
+    if (!Number.isFinite(resolvedPrice) || resolvedPrice <= 0)
+        return next(new AppError('Enter the agreed subscription price',400));
+    const resolvedPlanTitle = planName || plan?.title || (planType + ' ' + dur + ' days');
+    if (!plan) plan = await SubscriptionPlan.create({ planType, duration:dur, title:resolvedPlanTitle,
+        isActive:false, price:resolvedPrice / Math.max(1,Number(quantity)||1) });
+    const resolvedPlanId = plan._id;
+    const {startDate:start,endDate:end} = period(dur,null,startDate || today());
     let matchedUserId = null;
     const cleanMobile = mobileNumber.replace(/\D/g, '').slice(-10);
     if (cleanMobile.length === 10) {
@@ -829,7 +719,7 @@ exports.createManualSubscription = catchAsync(async (req, res, next) => {
     ].filter(Boolean).join(' | ');
 
     const newSubscription = await Subscription.create({
-        userId: matchedUserId,
+        userId: matchedUserId, paymentStatus, paymentMethod,
         customerName: customerName.trim(),
         mobileNumber: mobileNumber.trim(),
         deliveryAddress: {
