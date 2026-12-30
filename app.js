@@ -279,7 +279,7 @@ app.use((err, req, res, next) => {
   };
 
   // Add stack trace in development
-  if (process.env.NODE_ENV !== 'production') {
+  if (process.env.NODE_ENV === 'development' && !process.env.VERCEL) {
     errorResponse.error.stack = err.stack;
   }
 
