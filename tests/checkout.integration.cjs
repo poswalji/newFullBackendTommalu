@@ -35,6 +35,23 @@ test('Express meal endpoints with real Mongo transactions and simulated Razorpay
   const noop = async () => {};
   const ref = {_id:id()};
   const lookup = {findOne: async()=>ref};
+  const work = [];
+  const receipt = proxyquire('../services/orderReceipt', {
+    '@vercel/functions': {waitUntil:promise=>work.push(promise)}
+  });
+  let release;
+  const blocked = new Promise(resolve=>{release=resolve;});
+  const sent = {admin:0,customer:0};
+  const mail = {
+    async sendHomemadeFoodOrderNotification(to, details) {
+      sent.admin++;
+      if (sent.admin === 1) {
+        await blocked;
+        throw Error('simulated SMTP outage');
+      }
+    },
+    async sendHomemadeFoodOrderStatusUpdate() { sent.customer++; }
+  };
   const handler = proxyquire('../controllers/dailyMenuController',{
     '../utils/asyncHandler': proxyquire('../utils/asyncHandler',{'./logger':{error:noop}}), '../utils/appError':proxyquire('../utils/appError',{'./logger':{warn:noop,error:noop}}),
     '../models/store':lookup, '../models/menuItems':lookup, '../models/deliveryBoy':lookup,
@@ -43,7 +60,7 @@ test('Express meal endpoints with real Mongo transactions and simulated Razorpay
     '../models/user':User, '../models/homemadeFood':require('../models/homemadeFood'), '../utils/apiFeatures':{},
     '../utils/orderNormalizer':require('../utils/orderNormalizer'), '../utils/firebase':{emitToAdmin:noop,emitToUser:noop,sendUserPushNotification:noop,sendAdminPushNotification:noop},
     '../services/notificationService':{createNotification:noop},
-    '../utils/emailService':{sendHomemadeFoodOrderNotification:noop,sendHomemadeFoodOrderStatusUpdate:noop}
+    '../utils/emailService':mail, '../services/orderReceipt':receipt
   });
   const router = proxyquire('../routes/homemadeFoodRoutes',{
     '../controllers/dailyMenuController':handler,
@@ -64,11 +81,37 @@ test('Express meal endpoints with real Mongo transactions and simulated Razorpay
   global.Date = class extends realDate { constructor(...args){super(...(args.length?args:['2026-12-29T08:00:00Z']));} };
   t.after(()=>{global.Date=realDate;});
   const date = '2026-12-29';
-  await Menu.create({date,dayOfWeek:'Tuesday',thalis:{paneerSpecial:{price:199,isAvailable:true}}});
+  await t.test('parallel first requests preserve defaults and subsequent admin edits', async()=>{
+    const reads=await Promise.all(Array.from({length:6},()=>request(app).get('/homemade/today')));
+    assert.deepEqual(reads.map(r=>r.status),Array(6).fill(200));
+    assert.equal(await Menu.countDocuments({date}),1);
+    const first=await Menu.findOne({date}).lean();
+    assert.equal(first.dayOfWeek,'Tuesday');
+    assert.ok(first.weekdayMenu.lunchItems.includes('Chach'));
+    assert.ok(!first.weekdayMenu.dinnerItems.includes('Chach'));
+    await Menu.updateOne({date},{$set:{'weekdayMenu.lunchSabji':'Aloo Matar',
+      'thalis.paneerSpecial.price':199,'thalis.paneerSpecial.isAvailable':true}});
+    await request(app).get('/homemade/today').expect(200);
+    assert.equal((await Menu.findOne({date})).weekdayMenu.lunchSabji,'Aloo Matar');
+    await Promise.all(work);
+  });
+  await t.test('admin can create a future Sunday and save independently of public reads', async()=>{
+    const patch = data=>request(app).patch('/homemade/update').send(data);
+    await patch({date:'2027-02-30'}).expect(400);
+    const saved=await patch({date:'2027-01-03',lunchSabji:'Lunch A',dinnerSabji:'Dinner B'}).expect(200);
+    assert.equal(saved.body.data.dayOfWeek,'Sunday');
+    assert.equal(saved.body.data.weekdayMenu.dinnerSabji,'Dinner B');
+    const [edit,...reads]=await Promise.all([patch({date,lunchSabji:'Edited Lunch'}),
+        ...Array.from({length:6},()=>request(app).get('/homemade/today'))]);
+    assert.ok([edit,...reads].every(r=>r.status===200));
+    assert.equal((await Menu.findOne({date})).weekdayMenu.lunchSabji,'Edited Lunch');
+    assert.equal(await Menu.countDocuments({date}),1);
+    await Menu.deleteOne({date:'2027-01-03'});
+  });
   const todayMenu = await request(app).get('/homemade/today').expect(200);
   assert.equal(todayMenu.body.data.slots.lunch.deliveryTime,'11:30 AM–2:00 PM');
   assert.equal(todayMenu.body.data.slots.dinner.deliveryTime,'7:30–10:00 PM');
-  const base = {idempotencyKey:'sample-checkout-online',customerName:'Fixture',mobileNumber:'0000000000',
+  const base = {idempotencyKey:'sample-checkout-online',customerName:'Fixture',customerEmail:'fixture@example.invalid',mobileNumber:'0000000000',
     customAddress:'Fixture, Test',area:'Test',slot:'Lunch',quantity:2,itemsTotal:308,deliveryCharge:30,
     expectedPaise:33800,lines:[{slot:'Lunch',thaliType:'regular',quantity:1,extraRotiCount:1},
     {slot:'Lunch',thaliType:'paneerSpecial',quantity:1}]};
@@ -93,12 +136,25 @@ test('Express meal endpoints with real Mongo transactions and simulated Razorpay
   assert.equal(await Payment.countDocuments(),0);
   assert.equal((await Checkout.findOne()).capturedId,paid.id);
   reply({}); reply({});
-  const race = await Promise.all([1,2].map(()=>request(app).post('/homemade/order').send(finish)));
+  const race = await Promise.all([1,2].map(()=>request(app).post('/homemade/order').send(finish)
+    .timeout({response:5000}))).finally(()=>release());
   assert.deepEqual(race.map(r=>r.status).sort(),[200,201]);
   assert.equal(race[0].body.data.orderId,race[1].body.data.orderId);
   const done = race[0].body;
   const replay=await post('order',finish);
   assert.equal(replay.data.orderId,done.data.orderId);
+  await t.test('checkout finishes with SMTP blocked and only the failed recipient retries', async()=>{
+    await Promise.all(work);
+    assert.deepEqual(sent,{admin:1,customer:1});
+    const id=done.data.orderId;
+    const pending=(await Order.findById(id).select('+receiptMail')).receiptMail;
+    assert.ok(pending.admin && !pending.customer);
+    await receipt.deliver(Order,mail,id,new Date(+pending.due-1));
+    assert.equal(sent.admin,1);
+    await Promise.all([1,2,3].map(()=>receipt.deliver(Order,mail,id,pending.due)));
+    assert.deepEqual(sent,{admin:2,customer:1});
+    assert.equal((await Order.findById(id).select('+receiptMail')).receiptMail,undefined);
+  });
   const order=await Order.findById(done.data.orderId);
   assert.equal(order.deliveryAddress.street,'Fixture, Test');
   assert.equal((await User.findById(customer._id)).addresses.length,1);
@@ -118,6 +174,21 @@ test('Express meal endpoints with real Mongo transactions and simulated Razorpay
   assert.equal((await Menu.findOne()).stats.revenue,983.5);
   // A gateway order must not be created for invalid or already-completed carts.
   assert.equal((await post('prepare',base)).completed,true);
+  await Promise.all(work);
+  assert.deepEqual(sent,{admin:4,customer:3});
+  await t.test('expired claims recover and cancelled orders do not send stale mail',async()=>{
+    const id=done.data.orderId;
+    const at=new Date();
+    const job={due:at,attempts:1,admin:true,customer:false};
+    await Order.updateOne({_id:id},{$set:{receiptMail:job}});
+    await receipt.deliver(Order,mail,undefined,at);
+    assert.deepEqual(sent,{admin:5,customer:3});
+    await Order.updateOne({_id:id},{$set:{receiptMail:job,status:'Cancelled'}});
+    await receipt.deliver(Order,mail,id,at);
+    assert.deepEqual(sent,{admin:5,customer:3});
+    assert.equal((await Order.findById(id).select('+receiptMail')).receiptMail,undefined);
+    await Order.updateOne({_id:id},{$set:{status:'Confirmed'}});
+  });
   assert.ok(nock.isDone());
   const get = async route=>{
     const res = await request(app).get('/homemade/'+route);
@@ -147,9 +218,12 @@ test('Express meal endpoints with real Mongo transactions and simulated Razorpay
   await Order.collection.updateMany({},{$set:{createdAt:new Date("2026-12-28T18:30:00Z")}});
   await Order.collection.updateOne({_id:promo._id},{$set:{createdAt:new Date("2026-12-29T18:29:59.999Z")}});
   const report=async()=> (await get('sales-report?startDate=2026-12-29&endDate=2026-12-29')).data;
+  // The dashboard always reads today. Keep its clock on the fixture date.
+  global.Date = class extends realDate {constructor(...args){super(...(args.length?args:['2026-12-29T08:00:00Z']));}};
   const dashboard = (await get('dashboard')).data;
   assert.equal(dashboard.stats.totalRevenue,983.5);
   assert.equal(dashboard.stats.lunchCount,6);
+  global.Date = realDate;
   const before=await report();
   assert.equal(before.codes[0].discount,20);
   assert.equal(before.summary.net,983.5);

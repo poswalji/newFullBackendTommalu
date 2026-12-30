@@ -24,10 +24,29 @@ const getTodayDateString = () => {
     return `${year}-${month}-${day}`;
 };
 
-const getDayName = () => {
-    const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-    return days[getIndianTime().getDay()];
-};
+const receipt = require('../services/orderReceipt');
+
+// Reads of published menus never update timestamps or overwrite admin edits.
+async function dailyMenu(date) {
+    const existing = await DailyMenu.findOne({ date });
+    if (existing) return existing;
+    const dayOfWeek = new Date(date + 'T00:00:00Z').toLocaleDateString('en-US',
+        { weekday: 'long', timeZone: 'UTC' });
+    try {
+        return await DailyMenu.findOneAndUpdate({ date }, {
+            $setOnInsert: {
+                date, dayOfWeek,
+                'weekdayMenu.lunchSabji': 'Sabji',
+                'weekdayMenu.dinnerSabji': 'Sabji'
+            }
+        }, { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true });
+    } catch (err) {
+        if (err.code !== 11000 || !err.keyPattern?.date) throw err;
+        const winner = await DailyMenu.findOne({ date });
+        if (!winner) throw err;
+        return winner;
+    }
+}
 
 // Helper to get or create necessary reference documents for strict OrderSchema
 const ensureReferences = async () => {
@@ -97,28 +116,8 @@ const ensureReferences = async () => {
 // 1. Get Today's Menu (Public)
 exports.getTodayMenu = catchAsync(async (req, res, next) => {
     const todayStr = getTodayDateString();
-    const dayName = getDayName();
-
-    let menu = await DailyMenu.findOne({ date: todayStr });
-
-    // Auto-create if not exists (Auto Reset Logic)
-    if (!menu) {
-        let lunchSabji = 'Sabji';
-        let dinnerSabji = 'Sabji';
-        let lunchItems = ['4 Roti', 'Rice', 'Salad', 'Dal or Lahsun Chutney', 'Chach'];
-        let dinnerItems = ['4 Roti', 'Rice', 'Salad', 'Dal or Lahsun Chutney'];
-
-        menu = await DailyMenu.create({
-            date: todayStr,
-            dayOfWeek: dayName,
-            weekdayMenu: {
-                lunchSabji: lunchSabji, // Default
-                dinnerSabji: dinnerSabji, // Default
-                lunchItems: lunchItems,
-                dinnerItems: dinnerItems
-            }
-        });
-    }
+    const menu = await dailyMenu(todayStr);
+    receipt.retryDue(Order, emailService);
 
     const now = getIndianTime();
     const currentHour = now.getHours();
@@ -402,52 +401,14 @@ exports.getTodayMenu = catchAsync(async (req, res, next) => {
 exports.updateMenu = catchAsync(async (req, res, next) => {
     // Allow updating future dates
     const targetDate = String(req.body.date || getTodayDateString()).trim();
-    let menu = await DailyMenu.findOne({ date: targetDate });
-
-    // Auto-create if not exists (for future dates)
-    if (!menu) {
-        // Accurately determine day of week for targetDate in India local context
-        let dayName = 'Monday';
-        const parts = String(targetDate).split('-');
-        if (parts.length === 3) {
-            const dateObj = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]), 12, 0, 0);
-            const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-            dayName = days[dateObj.getDay()];
-        } else {
-            const dateObj = new Date(targetDate);
-            const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-            dayName = days[dateObj.getDay()];
-        }
-
-        let lunchSabji = 'Sabji';
-        let dinnerSabji = 'Sabji';
-        let lunchItems = ['4 Roti', 'Rice', 'Salad', 'Dal or Lahsun Chutney', 'Chach'];
-        let dinnerItems = ['4 Roti', 'Rice', 'Salad', 'Dal or Lahsun Chutney'];
-
-        try {
-            menu = await DailyMenu.create({
-                date: targetDate,
-                dayOfWeek: dayName,
-                weekdayMenu: {
-                    lunchSabji: lunchSabji,
-                    dinnerSabji: dinnerSabji,
-                    lunchItems: lunchItems,
-                    dinnerItems: dinnerItems
-                }
-            });
-        } catch (createErr) {
-            menu = await DailyMenu.findOne({ date: targetDate });
-        }
-    }
-
-    if (!menu) {
-        return next(new AppError('Daily menu not initialized', 404));
-    }
+    const parsed = new Date(targetDate + 'T00:00:00Z');
+    if (!Number.isFinite(+parsed) || parsed.toISOString().slice(0,10) !== targetDate)
+        return next(new AppError('Invalid menu date', 400));
+    const menu = await dailyMenu(targetDate);
 
     if (!menu.weekdayMenu) menu.weekdayMenu = {};
     if (!menu.thalis) menu.thalis = {};
     if (!menu.sundayMenu) menu.sundayMenu = {};
-    if (!menu.stats) menu.stats = { lunchOrders: 0, dinnerOrders: 0, revenue: 0 };
 
     const {
         lunchSabji,
@@ -701,7 +662,6 @@ exports.updateMenu = catchAsync(async (req, res, next) => {
     menu.markModified('weekdayMenu');
     menu.markModified('thalis');
     menu.markModified('sundayMenu');
-    menu.markModified('stats');
     await menu.save();
 
     // Auto-extend subscriptions if service just turned off
@@ -778,33 +738,7 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
     const online = req.prepareMeal === true;
     req.body.paymentMethod = online ? 'online' : 'cash_on_delivery';
     const todayStr = getTodayDateString();
-    let menu = await DailyMenu.findOne({ date: todayStr });
-
-    // Auto-create if not exists (Auto Reset Logic - same as getTodayMenu)
-    if (!menu) {
-        const dayName = getDayName();
-        let lunchSabji = 'Sabji';
-        let dinnerSabji = 'Sabji';
-        let lunchItems = ['4 Roti', 'Rice', 'Salad', 'Dal or Lahsun Chutney', 'Chach'];
-        let dinnerItems = ['4 Roti', 'Rice', 'Salad', 'Dal or Lahsun Chutney'];
-
-        try {
-            menu = await DailyMenu.create({
-                date: todayStr,
-                dayOfWeek: dayName,
-                weekdayMenu: {
-                    lunchSabji: lunchSabji,
-                    dinnerSabji: dinnerSabji,
-                    lunchItems: lunchItems,
-                    dinnerItems: dinnerItems
-                }
-            });
-        } catch (createErr) {
-            menu = await DailyMenu.findOne({ date: todayStr });
-        }
-    }
-
-    if (!menu) return next(new AppError('Menu not open for today', 400));
+    const menu = await dailyMenu(todayStr);
 
     if (menu.isServiceOff) {
         return next(new AppError('Hum abhi next batch prepare kar rahe hain. Best quality maintain karne ke liye thoda break lete hain 🙏', 400));
@@ -987,7 +921,7 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
 async function finishMeal(checkout, paymentId, req, res) {
     const { draft, menuId, promoId } = checkout;
     const { customerName, customerPhone: mobileNumber, metadata, deliveryCharge, finalPrice } = draft;
-    const { specialInstructions, area, customAddress, mealType: slot, thaliType, thaliName, customerEmail } = metadata;
+    const { area, mealType: slot, thaliType, thaliName, customerEmail } = metadata;
     const quantity = metadata.plates;
     const selectedMenuItem = { name: thaliName };
     req.body.paymentMethod = draft.paymentMethod;
@@ -1002,7 +936,9 @@ async function finishMeal(checkout, paymentId, req, res) {
                     { $inc: { tokens: -draft.tokensUsed } }, { session });
                 if (!debit.modifiedCount) throw new AppError('Token balance changed. Contact support.', 409);
             }
-            order = new Order(data);
+            order = new Order({ ...data, receiptMail: {
+                due: new Date(), attempts: 0, admin: true, customer: Boolean(customerEmail)
+            } });
             if (paymentId) {
                 const commission = Math.round(finalPrice * 10) / 100;
                 const payment = new Payment({
@@ -1043,53 +979,13 @@ async function finishMeal(checkout, paymentId, req, res) {
     } finally {
         await session.endSession();
     }
+    receipt.schedule(Order, emailService, order._id);
     if (req.user) {
         const street = draft.deliveryAddress.street;
         await User.updateOne({ _id: req.user._id, 'addresses.street': { $ne: street } },
             { $push: { addresses: { street, city: 'Jaipur', pincode: '303002', label: 'Home' } } })
             .catch(err => console.error('Could not save delivery address', err.message));
     }
-    // Send Notification Email to Admin
-    try {
-        const adminEmail = process.env.ADMIN_EMAIL || process.env.EMAIL_USER || 'tommaludelivery@gmail.com';
-        await emailService.sendHomemadeFoodOrderNotification(adminEmail, {
-            orderNumber: order._id.toString().slice(-6).toUpperCase(), // Simulating nice ID
-            customerName,
-            mobileNumber,
-            foodName: selectedMenuItem.name,
-            quantity,
-            finalAmount: finalPrice,
-            deliveryAddress: {
-                street: customAddress,
-                landmark: area, // Using area as landmark context
-                city: 'Jaipur',
-                pincode: '303002'
-            },
-            specialInstructions: specialInstructions
-                ? `${specialInstructions} | ${slot === 'Lunch' ? 'Lunch Slot' : 'Dinner Slot'}${deliveryCharge > 0 ? ` (Delivery Fee: ₹${deliveryCharge})` : ' (Free Delivery)'}`
-                : `${slot === 'Lunch' ? 'Lunch Slot' : 'Dinner Slot'}${deliveryCharge > 0 ? ` (Delivery Charge: ₹${deliveryCharge})` : ' (Free Delivery)'}`
-        });
-        console.log('✅ Homemade food order email sent to admin:', adminEmail);
-    } catch (emailErr) {
-        console.error("Failed to send email notification to admin:", emailErr.message);
-    }
-
-    // Send Confirmation Email to Customer
-    try {
-        if (customerEmail) {
-            emailService.sendHomemadeFoodOrderStatusUpdate(customerEmail, {
-                orderNumber: order._id.toString().slice(-6).toUpperCase(),
-                customerName,
-                foodName: selectedMenuItem.name,
-                status: order.status,
-                finalAmount: finalPrice
-            }).then(() => console.log('✅ Homemade food order confirmation email sent to customer:', customerEmail))
-                .catch(err => console.error("Failed to send customer order confirmation email:", err.message));
-        }
-    } catch (custEmailErr) {
-        console.error("Error in customer order confirmation email block:", custEmailErr.message);
-    }
-
     // Trigger Customer, Admin & Store Owner RTDB & FCM Notifications asynchronously
     // DO NOT await these so we don't block order creation
     setTimeout(async () => {
@@ -1239,6 +1135,7 @@ async function finishMeal(checkout, paymentId, req, res) {
 
 // 4. Admin Dashboard Stats
 exports.getDashboardStats = catchAsync(async (req, res, next) => {
+    receipt.retryDue(Order, emailService);
     const todayStr = getTodayDateString();
     const DailyDelivery = require('../models/dailyDeliverySchema');
 
