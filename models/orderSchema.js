@@ -217,7 +217,7 @@ OrderSchema.pre('save', function (next) {
     });
     // Include delivery charge in final price calculation
     const deliveryCharge = this.deliveryCharge || 0;
-    this.finalPrice = subtotal + deliveryCharge - (this.discount || 0);
+    this.finalPrice = Math.max(0, Math.round((subtotal + deliveryCharge - (this.discount || 0)) * 100) / 100);
   }
   next();
 });

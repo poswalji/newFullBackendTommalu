@@ -61,7 +61,20 @@ exports.createPromotion = asyncHandler(async (req, res, next) => {
 
 // ✅ Validate promotion code
 exports.validatePromotion = asyncHandler(async (req, res, next) => {
-  const { code, orderAmount, storeId, phone } = req.body;
+  const { orderAmount, phone, quantity, slot } = req.body;
+  const code = typeof req.body.code === 'string' ? req.body.code.trim().toUpperCase() : '';
+  const invalid = reason => res.json({ success:false, valid:false, reason });
+  if (!code || !Number.isFinite(orderAmount) || orderAmount <= 0)
+    return invalid('Enter a coupon code and a valid subtotal');
+  if (code === 'THALI30' && quantity !== undefined && (!Number.isInteger(quantity) || quantity < 3))
+    return invalid('THALI30 requires at least 3 thalis');
+  let storeId = req.body.storeId;
+  const meal = slot === 'Lunch' || slot === 'Dinner';
+  if (meal) {
+    const store = await require('../models/store').findOne({storeName:'Tommalu Home Kitchen'}).select('_id');
+    if (!store) return invalid('Kitchen unavailable. Try again later.');
+    storeId = store._id;
+  }
   const userId = req.user?._id || null;
   const effectivePhone = (phone || req.user?.phone || '').toString().trim();
   
@@ -84,7 +97,11 @@ exports.validatePromotion = asyncHandler(async (req, res, next) => {
   }
   
   // Calculate discount
-  const discount = result.promotion.calculateDiscount(orderAmount);
+  const hour = (new Date(Date.now()+19800000)).getUTCHours();
+  const fee = meal && hour >= (slot === 'Lunch' ? 13 : 21) ? 30 : 0;
+  const discount = result.promotion.calculateDiscount(orderAmount, fee);
+  if (discount <= 0) return invalid(result.promotion.type === 'free_delivery'
+    ? 'Delivery is already free' : 'Coupon not applicable to this order');
   
   res.status(200).json({
     success: true,
@@ -289,8 +306,13 @@ exports.getActivePromotions = asyncHandler(async (req, res, next) => {
     ];
   }
   
+  filter.$and = [{ $or: [{maxUses:null},{maxUses:0},{$expr:{$lt:['$usedCount','$maxUses']}}] }];
+  if (req.user?._id) filter.$and.push({$expr:{$lt:[
+    {$size:{$filter:{input:{$ifNull:['$usedBy',[]]},as:'entry',cond:{$eq:['$$entry.userId',req.user._id]}}}},
+    {$ifNull:['$maxUsesPerUser',1]}
+  ]}});
   const promotions = await Promotion.find(filter)
-    .select('code name description type discountValue maxDiscount minOrderAmount validUntil')
+    .select('code name description type discountValue maxDiscount minOrderAmount validUntil targetUsers')
     .sort({ createdAt: -1 })
     .limit(20);
   

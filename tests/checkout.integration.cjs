@@ -124,6 +124,14 @@ test('Express meal endpoints with real Mongo transactions and simulated Razorpay
   const finish={idempotencyKey:base.idempotencyKey,razorpayOrderId:prepared.order_id};
   const paid={id:'pay_test1',amount:33800,order_id:prepared.order_id,currency:'INR',status:'captured'};
   const reply = change=>gateway.get('/v1/orders/order_test1/payments').reply(200,{items:[{...paid,...change}]});
+  await t.test('cancel only verified unpaid attempts',async()=>{
+    const cancel={...finish,cancelUnpaid:true};
+    reply({status:'authorized'}); await post('order',cancel,409);
+    reply({}); await post('order',cancel,409);
+    gateway.get('/v1/orders/order_test1/payments').reply(200,{});
+    await post('order',cancel,409);
+    reply({status:'failed'}); assert.equal((await post('order',cancel)).cancelled,true);
+  });
   for (const change of [{status:'authorized'},{currency:'USD'},{amount:30800},{amount_refunded:1}]) {
     reply(change); await post('order',finish,409);
   }
@@ -239,4 +247,31 @@ test('Express meal endpoints with real Mongo transactions and simulated Razorpay
   assert.equal(bill({promoCode:'OLD'}).couponDiscount,null);
   assert.equal(bill({discount:30}).otherDiscount,30);
   assert.equal(bill({promoCode:'MIX',discount:30,tokensUsed:100}).couponDiscount,20);
+
+  await t.test('offers, plate count, limits and fee discounts', async()=>{
+    const controller=proxyquire('../controllers/promotionController',{
+      '../models/orderSchema':Order,'../utils/asyncHandler':fn=>fn,'../utils/appError':Error,
+      '../models/store':{findOne:()=>({select:async()=>ref})}
+    });
+    const offers=express().use(express.json()).get('/',controller.getActivePromotions)
+      .post('/',controller.validatePromotion);
+    const validate=async quantity=>(await request(offers).post('/').send({
+      code:' thali30 ',quantity,orderAmount:399,slot:'Dinner'
+    }).expect(200)).body;
+    const coupon=await Promo.create({code:'THALI30',name:'Three',type:'fixed',discountValue:30,
+      maxUses:1,createdBy:customer._id,validFrom:new Date('2025-01-01'),validUntil:new Date('2099-01-01')});
+    assert.equal((await validate(2)).valid,false);
+    assert.equal((await validate(3)).data.discount,30);
+    const listed=async()=> (await request(offers).get('/').expect(200)).body.data.some(p=>p.code==='THALI30');
+    assert.equal(await listed(),true);
+    await coupon.apply(null,promo._id,399,30);
+    assert.equal(await listed(),false);
+    coupon.maxUses=5;
+    assert.equal(coupon.isValid(customer._id,399).valid,true);
+    coupon.type='free_delivery';
+    assert.equal(coupon.calculateDiscount(399,30),30);
+    assert.equal(coupon.calculateDiscount(399,0),0);
+    coupon.type='percentage';coupon.discountValue=150;
+    assert.equal(coupon.calculateDiscount(99),99);
+  });
 });

@@ -728,11 +728,21 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
         if (req.body.razorpayOrderId !== existing.gatewayId)
             return next(new AppError('Checkout already started. Check payment before retrying.', 409));
         const payments = await getRazorpayClient().orders.fetchPayments(existing.gatewayId);
+        if (req.body.cancelUnpaid === true) {
+            // Never discard an authorized, captured, or indeterminate payment.
+            if (existing.capturedId || !Array.isArray(payments.items) ||
+                (payments.count != null && payments.count !== payments.items.length) ||
+                payments.items.some(p => p?.status !== 'failed'))
+                return next(new AppError('Payment in progress. Check payment before retrying.', 409));
+            // Keep the gateway reference for reconciliation until its normal expiry.
+            return res.json({ cancelled: true });
+        }
         const paid = capturedPayment(payments.items, existing.gatewayId, existing.amount);
         if (!paid) return next(new AppError('Payment not yet captured. Check again before paying.', 409));
         await Checkout.updateOne({ _id: key }, { $set: { capturedId: paid.id }, $unset: { expiresAt: 1 } });
         return finishMeal(existing, paid.id, req, res);
     }
+    if (req.body.cancelUnpaid) return next(new AppError('Checkout not found. Check your payment.',409));
     if (!req.prepareMeal && (req.body.paymentMethod === 'online' || req.body.razorpayOrderId))
         return next(new AppError('Please recover the original payment or contact support.', 409));
     const online = req.prepareMeal === true;
@@ -744,7 +754,8 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
         return next(new AppError('Hum abhi next batch prepare kar rahe hain. Best quality maintain karne ke liye thoda break lete hain 🙏', 400));
     }
 
-    const { customerName, mobileNumber, area, customAddress, quantity, slot, locationLink, promoCode } = req.body;
+    const { customerName, mobileNumber, area, customAddress, quantity, slot, locationLink } = req.body;
+    const promoCode = typeof req.body.promoCode === 'string' ? req.body.promoCode.trim().toUpperCase() : '';
     // Basic Validation
     if (!customerName || !mobileNumber || !area || !quantity || !slot) {
         return next(new AppError('All fields are required', 400));
@@ -796,27 +807,6 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
             return next(new AppError('THALI30 coupon requires at least 3 thalis in order', 400));
         }
 
-        if (promoCode.trim().toUpperCase() === 'FIRST20') {
-            const userId = req.user ? req.user._id : null;
-            const userPhone = (mobileNumber || (req.user ? req.user.phone : '')).toString().trim();
-            const conditions = [];
-            if (userId) conditions.push({ userId });
-            if (userPhone) {
-                conditions.push({ customerPhone: userPhone });
-                conditions.push({ 'deliveryAddress.phone': userPhone });
-            }
-
-            if (conditions.length > 0) {
-                const priorOrders = await Order.countDocuments({
-                    $or: conditions,
-                    status: { $in: ['Pending', 'Confirmed', 'Delivered', 'OutForDelivery', 'Preparing', 'ReadyForPickup'] }
-                });
-                if (priorOrders > 0) {
-                    return next(new AppError('FIRST20 coupon is valid only on your first order', 400));
-                }
-            }
-        }
-
         const Promotion = require('../models/promotion');
         const userId = req.user ? req.user._id : null;
         const userPhone = (mobileNumber || (req.user ? req.user.phone : '')).toString().trim();
@@ -824,7 +814,9 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
 
         if (promoResult.promotion && !promoResult.reason) {
             appliedPromo = promoResult.promotion;
-            discountAmount = appliedPromo.calculateDiscount(subtotal);
+            discountAmount = appliedPromo.calculateDiscount(subtotal, deliveryCharge);
+            if (discountAmount <= 0) return next(new AppError(appliedPromo.type === 'free_delivery'
+                ? 'Delivery is already free. Remove the coupon.' : 'Coupon not applicable to this order',400));
         } else {
             return next(new AppError(promoResult.reason || 'Invalid coupon code', 400));
         }
@@ -834,8 +826,9 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
     if (finalPrice < 0) finalPrice = 0;
 
     let tokensUsed = 0;
+    if (req.body.useTokens && !req.user) return next(new AppError('Sign in again to redeem tokens', 401));
     if (req.body.useTokens && req.user) {
-        tokensUsed = Math.min(req.user.tokens || 0, Math.floor(finalPrice * 10));
+        tokensUsed = Math.min(req.user.tokens || 0, Math.floor(Math.round(finalPrice * 100) / 10));
         discountAmount += tokensUsed / 10;
         finalPrice -= tokensUsed / 10;
     }
@@ -868,7 +861,7 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
             locationLink: locationLink || ''
         },
         items,
-        paymentStatus: online ? 'paid' : 'pending',
+        paymentStatus: online || amount === 0 ? 'paid' : 'pending',
         totalAmount: subtotal + deliveryCharge,
         deliveryCharge: deliveryCharge,
         finalPrice,
@@ -877,7 +870,7 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
         tokenDiscount: tokensUsed / 10,
         tokensUsed: tokensUsed,
         promoCode: appliedPromo ? appliedPromo.code : undefined,
-        paymentMethod: req.body.paymentMethod || 'cash_on_delivery',
+        paymentMethod: amount === 0 ? 'wallet' : req.body.paymentMethod || 'cash_on_delivery',
         status: req.body.paymentMethod === 'online' ? 'Confirmed' : 'Pending',
         area:route.area, assignedTo:route.assignedTo, assignedAt:route.assignedTo ? new Date() : undefined,
         notes: specialInstructions,
@@ -898,8 +891,8 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
             area: area,
             deliveryCharge: deliveryCharge,
             idempotencyKey: idempotencyKey || null,
-            paymentStatus: req.body.paymentMethod === 'online' ? 'Paid' : 'Pending',
-            paymentMethod: req.body.paymentMethod || 'cash_on_delivery'
+            paymentStatus: online || amount === 0 ? 'Paid' : 'Pending',
+            paymentMethod: amount === 0 ? 'wallet' : req.body.paymentMethod || 'cash_on_delivery'
         }
     };
     const checkout = new Checkout({ _id: key, owner, draft, amount, menuId: menu._id,
@@ -912,7 +905,15 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
         });
         checkout.gatewayId = gateway.id;
         checkout.expiresAt = new Date(Date.now() + 30 * 86400000);
-        await checkout.save();
+        try {
+            await checkout.save();
+        } catch (err) {
+            if (err.code !== 11000) throw err;
+            const winner = await Checkout.findById(key);
+            if (winner?.orderId) return res.json({success:true,completed:true,data:{orderId:winner.orderId}});
+            if (winner?.gatewayId) return res.json({recover:true,order_id:winner.gatewayId});
+            throw err;
+        }
         return res.json({ success: true, order_id: gateway.id, amount, currency: 'INR' });
     }
     return finishMeal(checkout, null, req, res);
@@ -929,6 +930,14 @@ async function finishMeal(checkout, paymentId, req, res) {
     let order;
     try {
         await session.withTransaction(async () => {
+            if (promoId && !paymentId) {
+                const subtotal = draft.totalAmount - deliveryCharge;
+                const {promotion, reason} = await require('../models/promotion').findValidByCode(
+                    draft.promoCode, req.user?._id, subtotal, draft.storeId, mobileNumber, session);
+                if (reason || !promotion?._id.equals(promoId) ||
+                    promotion.calculateDiscount(subtotal, deliveryCharge) !== draft.discount)
+                    throw new AppError(reason || 'Coupon changed. Review your order.',409);
+            }
             const data = { ...draft, metadata: { ...metadata, razorpayPaymentId: paymentId,
                 razorpayOrderId: checkout.gatewayId } };
             if (draft.tokensUsed) {
@@ -960,6 +969,7 @@ async function finishMeal(checkout, paymentId, req, res) {
             } }, { session });
             if (promoId) {
                 const Promotion = require('../models/promotion');
+                // Honor captured payments even if an offer expired after preparation.
                 const promo = await Promotion.findById(promoId).session(session);
                 if (promo) await promo.apply(req.user?._id || null, order._id,
                     draft.totalAmount - deliveryCharge, draft.discount);
@@ -1005,8 +1015,8 @@ async function finishMeal(checkout, paymentId, req, res) {
                 mealType: slot,
                 status: isOnline ? 'Confirmed' : 'Pending',
                 isHomemade: true,
-                paymentMethod: req.body.paymentMethod || 'cash_on_delivery',
-                isPaid: isOnline,
+                paymentMethod: draft.paymentMethod,
+                isPaid: isOnline || !finalPrice,
                 timestamp: new Date().toISOString()
             };
 
@@ -1065,7 +1075,7 @@ async function finishMeal(checkout, paymentId, req, res) {
             }
 
             // 2. NOTIFY ADMIN & STORE OWNER
-            const payText = isOnline ? 'Paid (UPI Online)' : 'COD';
+            const payText = !finalPrice ? 'No balance due' : isOnline ? 'Paid (UPI Online)' : 'COD';
             const adminTitle = `🔔 New Tommalu Order (${payText})`;
             const adminBody = `Order #${orderNumber} • ₹${Math.round(finalPrice)} [${payText}] • ${customerName} (${area})`;
 
@@ -1125,8 +1135,8 @@ async function finishMeal(checkout, paymentId, req, res) {
             mealType: slot,
             plates: quantity,
             deliveryTime: slot === 'Lunch' ? deliveryWindows.lunch : deliveryWindows.dinner,
-            paymentMode: isOnline ? 'Online (UPI / Razorpay)' : 'COD (Cash on Delivery)',
-            paymentStatus: isOnline ? 'Paid' : 'Pending',
+            paymentMode: !finalPrice ? 'No balance due' : isOnline ? 'Online (UPI / Razorpay)' : 'COD (Cash on Delivery)',
+            paymentStatus: isOnline || !finalPrice ? 'Paid' : 'Pending',
             deliveryCharge: deliveryCharge,
             totalAmount: finalPrice
         }

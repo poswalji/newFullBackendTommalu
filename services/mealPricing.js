@@ -61,7 +61,7 @@ function priceMeal(menu, refs, body, now) {
 }
 
 function capturedPayment(payments, gatewayId, paise) {
-  return payments.find(p => p.order_id === gatewayId && p.currency === 'INR' &&
+  return (Array.isArray(payments) ? payments : []).find(p => p.order_id === gatewayId && p.currency === 'INR' &&
     p.status === 'captured' && p.amount === paise && !p.amount_refunded);
 }
 

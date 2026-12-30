@@ -1,11 +1,11 @@
 const express = require('express');
 const router = express.Router();
 const promotionController = require('../controllers/promotionController');
-const { protect, restrictTo } = require('../middleware/authMiddleware');
+const { protect, restrictTo, isLoggedIn } = require('../middleware/authMiddleware');
 
 // Public routes
-router.get('/active', promotionController.getActivePromotions);
-router.post('/validate', promotionController.validatePromotion);
+router.get('/active', isLoggedIn, promotionController.getActivePromotions);
+router.post('/validate', isLoggedIn, promotionController.validatePromotion);
 
 // Authenticated routes
 router.use(protect);
