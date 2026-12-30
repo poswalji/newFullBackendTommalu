@@ -568,68 +568,40 @@ exports.resendVerificationCode = asyncHandler(async (req, res, next) => {
 
 // ✅ Forgot Password
 exports.forgotPassword = asyncHandler(async (req, res, next) => {
-    const { email } = req.body;
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    if (!email) return next(new AppError('Please provide your email address', 400));
 
-    console.log(`🔍 Forgot password requested for: ${email}`);
-
-    if (!email) {
-        return next(new AppError('Please provide your email address', 400));
-    }
-
-    // Find user by email
-    const user = await User.findOne({ email });
-
-    console.log(`👤 User found in DB: ${user ? 'YES' : 'NO'}`);
-
-    // Don't reveal if user exists or not for security
-    if (!user) {
-        console.log('⚠️ User not found. Sending fake success.');
-        // Still return success to prevent email enumeration
-        return res.status(200).json({
-            success: true,
-            message: 'If an account with that email exists, a password reset link has been sent.'
-        });
-    }
-
-    // Check if user has a password (Google users might not have one)
-    console.log(`🔑 User has password field: ${user.password ? 'YES' : 'NO'}`);
-    if (!user.password) {
-        console.log('⚠️ User has no password (likely generic/Google). Sending fake success.');
-        return res.status(200).json({
-            success: true,
-            message: 'If an account with that email exists, a password reset link has been sent.'
-        });
-    }
-
-    // Generate reset token
-    const resetToken = crypto.randomBytes(32).toString('hex');
-    const hashedToken = crypto.createHash('sha256').update(resetToken).digest('hex');
-
-    // Save hashed token and expiry (1 hour)
-    user.resetPasswordToken = hashedToken;
-    user.resetPasswordExpires = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
-    await user.save({ validateBeforeSave: false });
-
-    console.log('📧 Sending reset email...');
-    // Send password reset email
-    try {
-        const resetUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/reset-password?token=${resetToken}`;
-        await sendPasswordResetEmail(user.email, resetToken, resetUrl);
-        console.log('✅ Reset email sent successfully.');
-    } catch (emailError) {
-        console.error('❌ Failed to send reset email:', emailError);
-        // Reset the token fields if email fails
-        user.resetPasswordToken = undefined;
-        user.resetPasswordExpires = undefined;
-        await user.save({ validateBeforeSave: false });
-
-        return next(new AppError('Failed to send password reset email. Please try again later.', 500));
-    }
-
-    res.status(200).json({
+    const acknowledge = () => res.status(200).json({
         success: true,
         message: 'If an account with that email exists, a password reset link has been sent.'
     });
+
+    // Password is excluded by default. Check eligibility in Mongo without reading the hash.
+    const user = await User.findOne({ email, password: { $type: 'string', $ne: '' } })
+        .select('_id email').lean();
+    if (!user) return acknowledge();
+
+    const resetToken = crypto.randomBytes(32).toString('hex');
+    const resetPasswordToken = crypto.createHash('sha256').update(resetToken).digest('hex');
+    const resetPasswordExpires = new Date(Date.now() + 60 * 60 * 1000);
+    const saved = await User.updateOne({ _id: user._id }, {
+        $set: { resetPasswordToken, resetPasswordExpires }
+    });
+    if (!saved.matchedCount) return acknowledge();
+
+    try {
+        const base = process.env.FRONTEND_URL || 'https://tommalu.com';
+        const url = new URL('/reset-password', base);
+        url.searchParams.set('token', resetToken);
+        await sendPasswordResetEmail(user.email, resetToken, url.toString());
+    } catch (err) {
+        // A slower failed send must not invalidate a newer reset request.
+        await User.updateOne({ _id: user._id, resetPasswordToken }, {
+            $unset: { resetPasswordToken: 1, resetPasswordExpires: 1 }
+        });
+        return next(new AppError('Failed to send password reset email. Please try again later.', 500));
+    }
+    return acknowledge();
 });
 
 // ✅ Reset Password
