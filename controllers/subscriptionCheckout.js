@@ -8,7 +8,7 @@ const Campaign = require('../models/referralCampaignSchema');
 const Referral = require('../models/referralSchema');
 const { capturedPayment } = require('../services/mealPricing');
 const { getRazorpayClient } = require('./razorpayController');
-const { period } = require('../services/subscriptionDates');
+const { period, day, today } = require('../services/subscriptionDates');
 const AppError = require('../utils/appError');
 
 async function ledger(userId, subscriptionId, amount, session) {
@@ -23,15 +23,21 @@ async function ledger(userId, subscriptionId, amount, session) {
 
 async function buildDraft(body, user, online) {
     const { planId, renewedFrom, customerName, mobileNumber, deliveryAddress, referralCode, redeemTokens } = body;
+    if (!mongoose.isObjectIdOrHexString(planId) || (renewedFrom && !mongoose.isObjectIdOrHexString(renewedFrom)))
+        throw new AppError('Choose a valid plan',400);
+    if (typeof mobileNumber!=='string' || !/^\d{10}$/.test(mobileNumber.trim()) ||
+        !String(customerName || '').trim() || !String(deliveryAddress?.street || '').trim() ||
+        !String(deliveryAddress?.city || '').trim() || !deliveryAddress?.pincode)
+        throw new AppError('Enter your name, 10-digit phone and complete delivery address',400);
     const plan = await Plan.findById(planId);
-    if (!plan?.isActive || (plan.endDate && plan.endDate < new Date()) || !(plan.price > 0))
+    if (!plan?.isActive || (plan.endDate && day(plan.endDate) < today()) || !(plan.price > 0))
         throw new AppError('Choose an available plan', 409);
     const previous = renewedFrom && await Subscription.findOne({ _id: renewedFrom, userId: user._id,
         status: { $in: ['active','expired','completed'] }, renewedBy: null, planType: plan.planType });
     if (renewedFrom && !previous) throw new AppError('This plan cannot be renewed again. Refresh My Subscriptions.', 409);
     const quantity = previous?.quantity || 1;
     const duration = plan.duration || 30;
-    const dates = period(duration, previous?.endDate);
+    const dates = period(duration, previous?.endDate, Math.max(today(),day(plan.startDate || today())));
     let price = plan.price * quantity;
     let referral;
     if (referralCode) {
@@ -70,6 +76,9 @@ async function submit(req, res) {
     let checkout = await Checkout.findById(key);
     const completed = id => res.json({ success: true, completed: true, data: { _id: id } });
     if (checkout?.orderId) return completed(checkout.orderId);
+    if (req.body.cancelUnpaid && !checkout?.gatewayId) throw new AppError('Checkout not found. Check your payment.',409);
+    if (req.body.renewedFrom && !mongoose.isObjectIdOrHexString(req.body.renewedFrom))
+        throw new AppError('Invalid renewal',400);
     if (!checkout && req.body.renewedFrom) {
         const open = await Checkout.findOne({ owner, renewalFor:req.body.renewedFrom, orderId:null });
         if (open?.gatewayId) return res.json({ recover:true, order_id:open.gatewayId,
@@ -80,11 +89,15 @@ async function submit(req, res) {
         if (req.prepareSubscription) return res.json({ recover: true, order_id: checkout.gatewayId });
         if (razorpayOrderId !== checkout.gatewayId) throw new AppError('Check your original payment', 409);
         const result = await getRazorpayClient().orders.fetchPayments(checkout.gatewayId);
-        if (req.body.cancelUnpaid) {
+        if (!Array.isArray(result?.items) || result.items.some(p=>!p?.status) ||
+            (result.count!=null && result.count!==result.items.length))
+            throw new AppError('Could not verify payment. Check again.',409);
+        if (req.body.cancelUnpaid===true) {
             if (checkout.capturedId || result.items.some(p => p.status !== 'failed'))
                 throw new AppError('Payment in progress. Check status before retrying.',409);
-            const removed = await Checkout.deleteOne({ _id:key, orderId:null, capturedId:null });
-            if (!removed.deletedCount) throw new AppError('Check your payment status',409);
+            const released = await Checkout.updateOne({ _id:key, orderId:null, capturedId:null },
+                { $unset:{renewalFor:1},$set:{expiresAt:new Date(Date.now()+30*86400000)} });
+            if (!released.matchedCount) throw new AppError('Check your payment status',409);
             return res.json({cancelled:true});
         }
         paid = capturedPayment(result.items, checkout.gatewayId, checkout.amount);
@@ -102,7 +115,14 @@ async function submit(req, res) {
             checkout.expiresAt = new Date(Date.now() + 30 * 86400000);
             try { await checkout.save(); }
             catch (err) {
-                if (err.code === 11000) throw new AppError('This renewal already has a checkout. Check your payment.',409);
+                if (err.code === 11000) {
+                    const winner=await Checkout.findOne({owner,$or:[{_id:key},
+                        ...(checkout.renewalFor?[{renewalFor:checkout.renewalFor}]:[])]});
+                    if (winner?.orderId) return completed(winner.orderId);
+                    if (winner?.gatewayId) return res.json({recover:true,order_id:winner.gatewayId,
+                        checkoutKey:winner._id.slice((owner+':subscription:').length)});
+                    throw new AppError('Check the original renewal payment',409);
+                }
                 throw err;
             }
             return res.json({ success: true, order_id: gateway.id, currency: 'INR', amount: quote.amount });
@@ -117,7 +137,7 @@ async function submit(req, res) {
                 const previous = await Subscription.findOneAndUpdate({ _id: data.renewedFrom, userId: data.userId,
                     renewedBy: null }, { $set: { renewedBy: data._id } }, { session });
                 if (!previous) throw new AppError('Renewal already submitted. Check My Subscriptions.', 409);
-                Object.assign(data, period(data.duration, previous.endDate));
+                Object.assign(data, period(data.duration, previous.endDate, Math.max(today(),day(data.startDate))));
             }
             if (paid) Object.assign(data, { paymentStatus: 'paid', razorpayPaymentId: paid.id,
                 razorpayOrderId: checkout.gatewayId });

@@ -22,6 +22,8 @@ test('renewal, token accounting, captured payments, approval and pause', async t
     await mongoose.connect(db.getUri());
     const User = mongoose.model('CustomerFixture',new mongoose.Schema({tokens:Number}));
     const Plan = require('../models/subscriptionPlanSchema');
+    const Stop=require('../models/dailyDeliverySchema');
+    await Stop.init();
     const Sub = require('../models/subscriptionSchema');
     const Ledger = require('../models/rewardLedgerSchema');
     const Checkout = require('../models/mealCheckout');
@@ -42,7 +44,7 @@ test('renewal, token accounting, captured payments, approval and pause', async t
     const service = proxyquire('../controllers/subscriptionCheckout',{...common,
         './razorpayController':{getRazorpayClient:()=>({orders})}});
     const controller = proxyquire('../controllers/subscriptionController',{...common,
-        './subscriptionCheckout':service,'../models/dailyDeliverySchema':{},'../models/subscriptionRequestSchema':{},
+        './subscriptionCheckout':service,'../models/dailyDeliverySchema':Stop,'../models/subscriptionRequestSchema':{},
         '../models/subscriptionPriceLogSchema':{},'../services/notificationService':{createNotification:noop},
         '../utils/asyncHandler':proxyquire('../utils/asyncHandler',{'./logger':{error:noop}})});
     const routes = proxyquire('../routes/subscriptionRoutes',{'../controllers/subscriptionController':controller,
@@ -91,4 +93,28 @@ test('renewal, token accounting, captured payments, approval and pause', async t
     const shifted=await Sub.findById(paid._id);
     assert.equal(+shifted.startDate,+parent.endDate+1+DAY);
     assert.equal(+shifted.endDate-+shifted.startDate+1,7*DAY);
+
+    const date=n=>new Date(today()+n*DAY).toISOString().slice(0,10);
+    const leave='/'+parent.id+'/pause-request';
+    await post(leave,{date:date(0)},400);
+    await post(leave,{date:'2027-02-30'},400);
+    await post(leave,{date:date(5)},400);
+    await post('/'+parent.id+'/admin-pause',{date:date(0)},409);
+    const attempts=await Promise.all([1,2].map(()=>request(app).post(leave).send({date:date(1)})));
+    assert.deepEqual(attempts.map(r=>r.status).sort(),[200,409]);
+    await post(leave,{date:date(2)},400);
+    const key=leave+'/'+attempts.find(r=>r.status===200).body.data.pauseRequests.at(-1)._id;
+    await Stop.create({subscriptionId:parent._id,date:new Date(date(1)),dateString:date(1),slot:'lunch',status:'assigned'});
+    await post(key+'/approve',{});
+    await post(key+'/reject',{},409);
+    await post(key+'/approve',{},409);
+    assert.equal((await Stop.findOne({subscriptionId:parent._id})).status,'skipped');
+    assert.equal(+(await Sub.findById(paid._id)).startDate,+parent.endDate+1+2*DAY);
+    await Stop.create({subscriptionId:parent._id,date:new Date(date(2)),dateString:date(2),slot:'lunch',status:'picked_up'});
+    await post('/'+parent.id+'/admin-pause',{date:date(2)},409);
+    await Stop.create({subscriptionId:parent._id,date:new Date(date(0)),dateString:date(0),slot:'dinner',status:'skipped'});
+    const mine=await request(app).get('/my-subscriptions').expect(200);
+    assert.equal(mine.body.data.find(p=>p._id===parent.id).todayDeliveries[0].status,'skipped');
+    assert.ok(mine.body.data.every(p=>!p.razorpayPaymentId));
+    await post('/request',{...body,cancelUnpaid:true,idempotencyKey:'missing-checkout-1234'},409);
 });

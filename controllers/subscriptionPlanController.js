@@ -5,7 +5,7 @@ const AppError = require('../utils/appError');
 
 // 1. Get All Plans (Public) - Only active ones? Or all? Usually public needs active.
 exports.getPlans = catchAsync(async (req, res, next) => {
-    const now = new Date(); // Time is critical here
+    const now = new Date(require('../services/subscriptionDates').today());
 
     // Logic: isActive is TRUE.
     // AND: (startDate is missing/null OR startDate <= now)

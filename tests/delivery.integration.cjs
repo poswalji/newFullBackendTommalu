@@ -58,6 +58,10 @@ test('shift routes, parallel tiffin generation, assignment, delivery, cash and p
   assert.ok(reads<=5,'batch reads: '+reads);
   assert.equal(await Stop.countDocuments(),80);
   assert.equal(await Stop.countDocuments({assignedTo:b._id,slot:'dinner'}),40);
+  await Sub.updateOne({_id:subs[0]._id},{$set:{quantity:3,'deliveryAddress.street':'Updated street'}});
+  await generate();
+  assert.equal(await Stop.countDocuments({subscriptionId:subs[0]._id,quantity:3,'deliveryAddress.street':'Updated street'}),2);
+  assert.equal(await Stop.countDocuments(),80);
   await Sub.updateOne({_id:subs[0]._id},{$set:{status:'paused'}});
   await generate();
   assert.equal(await Stop.countDocuments({status:'skipped'}),2);
