@@ -140,6 +140,15 @@ const OrderSchema = new mongoose.Schema({
     sparse: true
   },
 
+  // Checkout writes these tasks in the same transaction as the order.
+  // Existing orders have no tasks and must never be mailed retroactively.
+  receiptMail: {
+    type: new mongoose.Schema({
+      due: Date, attempts: Number, admin: Boolean, customer: Boolean
+    }, { _id: false }),
+    select: false
+  },
+
   // ✅ Metadata for fraud detection, analytics, etc.
   metadata: {
     type: mongoose.Schema.Types.Mixed
@@ -191,6 +200,7 @@ const OrderSchema = new mongoose.Schema({
 
 // ✅ Index for fast delivery boy assignment queries
 OrderSchema.index({ 'metadata.isHomemade': 1, createdAt: -1, _id: -1 });
+OrderSchema.index({ 'receiptMail.due': 1 }, { sparse: true });
 OrderSchema.index({ source: 1, createdAt: -1 });
 OrderSchema.index({ createdAt:-1 });
 OrderSchema.index({userId:1,createdAt:-1,_id:-1});

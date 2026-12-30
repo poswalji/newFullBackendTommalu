@@ -1,51 +1,19 @@
 const nodemailer = require('nodemailer');
 const frontendUrl = process.env.FRONTEND_URL || "https://tommalu.com"
-const dns = require('dns');
-
-// Dynamically resolved IPv6 host for Gmail SMTP to bypass IPv4 firewall/ISP drops on Windows
-let activeGmailHost = '2404:6800:4013:813::6c';
-
-const resolveGmailHost = async () => {
-  try {
-    const addresses = await dns.promises.resolve6('smtp.gmail.com');
-    if (addresses && addresses.length > 0) {
-      activeGmailHost = addresses[0];
-    }
-  } catch (err) {
-    // Keep fallback
-  }
-  return activeGmailHost;
-};
-
-// Initial background resolve and periodic refresh
-resolveGmailHost().catch(() => {});
-setInterval(() => resolveGmailHost().catch(() => {}), 15 * 60 * 1000);
-
-// Create reusable transporter object using SMTP transport
+// Resolve the service hostname at connection time. Never pin a Gmail IP.
 const createTransporter = () => {
-  const service = process.env.EMAIL_SERVICE || 'gmail';
-  if (service.toLowerCase() === 'gmail') {
-    return nodemailer.createTransport({
-      host: activeGmailHost,
-      port: 465,
-      secure: true,
-      auth: {
-        user: process.env.EMAIL_USER, // Your Gmail email
-        pass: process.env.EMAIL_PASSWORD // Your Gmail app password
-      },
-      tls: {
-        servername: 'smtp.gmail.com',
-        rejectUnauthorized: false
-      }
-    });
-  }
-
+  const service = (process.env.EMAIL_SERVICE || 'gmail').trim();
+  const provider = service.toLowerCase() === 'gmail'
+    ? { host: 'smtp.gmail.com', port: 465, secure: true }
+    : { service };
   return nodemailer.createTransport({
-    service,
-    auth: {
-      user: process.env.EMAIL_USER,
-      pass: process.env.EMAIL_PASSWORD
-    }
+    ...provider,
+    auth: { user: process.env.EMAIL_USER, pass: process.env.EMAIL_PASSWORD },
+    dnsTimeout: 5000,
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 15000,
+    tls: { rejectUnauthorized: true }
   });
 };
 
