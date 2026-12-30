@@ -21,20 +21,98 @@ const { today, day, DAY, period } = require('../services/subscriptionDates');
 exports.createSubscriptionRequest = catchAsync(submit);
 
 // Shift scheduled renewal dates when an approved day off extends an earlier term.
-async function savePeriod(subscription) {
-    await mongoose.connection.transaction(async session => {
+async function savePeriod(subscription, transaction) {
+    const persist = async session => {
+        if (!subscription.startDate || !subscription.endDate || day(subscription.startDate)>day(subscription.endDate))
+            throw new AppError('Invalid subscription dates',400);
+        if (subscription.renewedFrom && subscription.isModified('startDate')) {
+            const prior = await Subscription.findById(subscription.renewedFrom).session(session);
+            if (prior && day(subscription.startDate)<=day(prior.endDate))
+                throw new AppError('Renewal cannot overlap the previous plan',409);
+        }
+        if (subscription.pauseRequests.some(r=>r.status!=='rejected' &&
+            (day(r.date)<day(subscription.startDate) || day(r.date)>day(subscription.endDate))))
+            throw new AppError('A day off falls outside the revised dates',409);
         await subscription.save({ session });
+        const outside=[{dateString:{$lt:iso(subscription.startDate)}},{dateString:{$gt:iso(subscription.endDate)}}];
+        if (subscription.planType!=='both') outside.push({slot:{$ne:subscription.planType}});
+        await DailyDelivery.updateMany({subscriptionId:subscription._id,dateString:{$gte:iso(today())},
+            status:{$in:waiting},$or:outside},{$set:skipStop},{session});
         let parent = subscription;
         while (parent.renewedBy) {
             const child = await Subscription.findById(parent.renewedBy).session(session);
-            if (!child || !['active','pending'].includes(child.status) ||
+            if (!child || !['active','pending','paused'].includes(child.status) ||
                 day(child.startDate) > day(parent.endDate)) break;
             const offset = day(parent.endDate) + DAY - day(child.startDate);
             child.startDate = new Date(+child.startDate + offset);
             child.endDate = new Date(+child.endDate + offset);
+            if (child.pauseRequests.some(r=>r.status!=='rejected' && day(r.date)<day(child.startDate)))
+                throw new AppError('A renewal day off conflicts with the revised start. Review the renewal first.',409);
+            await DailyDelivery.updateMany({subscriptionId:child._id,
+                dateString:{$gte:iso(today()),$lt:iso(child.startDate)},status:{$in:waiting}},
+                {$set:skipStop},{session});
             await child.save({ session });
             parent = child;
         }
+    };
+    return transaction ? persist(transaction) : mongoose.connection.transaction(persist);
+}
+
+const iso = date => new Date(date).toISOString().slice(0,10);
+const waiting = ['assigned','scheduled','pending','accepted'];
+const skipStop = {status:'skipped',skippedBySchedule:true,assignedTo:null,deliveryBoyId:null,assignedAt:null};
+function calendar(value) {
+    if (typeof value!=='string' || !/^\d{4}-\d{2}-\d{2}(T00:00:00(?:\.000)?Z)?$/.test(value) ||
+        !Number.isFinite(Date.parse(value)) || iso(value)!==value.slice(0,10))
+        throw new AppError('Enter a valid calendar date',400);
+    return day(value);
+}
+
+// Read, validate and decide under one transaction, including retries on concurrent writes.
+async function changeLeave(req, action) {
+    const {id,requestId}=req.params;
+    if (!mongoose.isObjectIdOrHexString(id)) throw new AppError('Invalid subscription',400);
+    return mongoose.connection.transaction(async session=>{
+        const creating=action==='request' || action==='admin';
+        const filter={_id:id};
+        if (action==='request') filter.userId=req.user._id;
+        const plan=await Subscription.findOne(filter).session(session);
+        if (!plan) throw new AppError('Subscription not found',404);
+        const request=!creating && plan.pauseRequests.id(requestId);
+        if (!creating && !request) throw new AppError('Pause request not found',404);
+        if (request && request.status!=='pending') throw new AppError('Request already processed',409);
+        const reason=String(req.body?.reason || '').trim();
+        if (action==='reject') {
+            request.status='rejected';
+            if (reason) request.reason=reason;
+            await plan.save({session});
+            return plan;
+        }
+        const when=creating ? calendar(req.body.date) : day(request.date);
+        const earliest=today() + (action==='request' ? DAY : 0);
+        if (plan.status!=='active' || when<earliest || when<day(plan.startDate) || when>day(plan.endDate))
+            throw new AppError('Choose a date within the active plan' + (action==='request'?' from tomorrow onwards':''),400);
+        const others=plan.pauseRequests.filter(r=>r!==request && r.status!=='rejected');
+        if (others.some(r=>day(r.date)===when)) throw new AppError('Day off already requested for this date',409);
+        const reserved=action==='request' ? others.filter(r=>r.status==='pending' && day(r.date)>=today()).length : 0;
+        if (action!=='admin' && plan.pausedDaysUsed+reserved>=2)
+            throw new AppError('Both available days off are already used or pending',400);
+        if (creating) plan.pauseRequests.push({date:new Date(when),reason:reason || (action==='admin'?'Admin Manual Pause':''),
+            status:action==='admin'?'approved':'pending'});
+        if (action==='request') {
+            await plan.save({session});
+            return plan;
+        }
+        const stops={subscriptionId:plan._id,dateString:iso(when)};
+        if (await DailyDelivery.exists({...stops,status:{$in:['picked_up','out_for_delivery','delivered']}}).session(session) ||
+            plan.deliveryLogs.some(log=>log.status==='delivered' && day(+log.date+19800000)===when))
+            throw new AppError('Delivery already started or completed for this day',409);
+        await DailyDelivery.updateMany({...stops,status:{$in:waiting}},{$set:skipStop},{session});
+        if (request) request.status='approved';
+        plan.pausedDaysUsed++;
+        plan.endDate=new Date(+plan.endDate+DAY);
+        await savePeriod(plan,session);
+        return plan;
     });
 }
 
@@ -123,6 +201,10 @@ exports.approveSubscriptionRequest = catchAsync(async (req, res, next) => {
         await session.commitTransaction();
         session.endSession();
 
+        if (day(subscription.startDate)===today()) {
+            try { await require('../services/tiffinDeliveryService').generateDailyTiffinDeliveries(); }
+            catch (err) { console.error('Delivery refresh failed',err.message); }
+        }
         // Notification for Subscriber
         notificationService.createNotification({
             userId: subscription.userId,
@@ -220,11 +302,11 @@ exports.getAllActiveSubscriptions = catchAsync(async (req, res, next) => {
     if (status && status !== 'all') {
         query.status = status;
     } else {
-        query.status = { $in: ['active', 'paused', 'expired', 'cancelled'] };
+        query.status = { $in: ['active', 'paused', 'expired', 'completed', 'cancelled'] };
     }
 
     const subscriptions = await Subscription.find(query)
-        .sort({ createdAt: -1 })
+        .sort({ createdAt: -1, _id:-1 })
         .skip((page - 1) * limit)
         .limit(limit * 1);
 
@@ -249,17 +331,17 @@ exports.updateSubscriptionPeriod = catchAsync(async (req, res, next) => {
     // Past deliveries are in `daily_deliveries` (or orders) and won't be touched by this date change unless we regenerate.
     // Important: We are NOT regenerating past here.
 
-    const oldEndDate = subscription.endDate;
+    if (!startDate && !endDate) throw new AppError('Enter a start or end date',400);
 
     // Check if dates are being provided
-    if (startDate) subscription.startDate = new Date(startDate);
-    if (endDate) subscription.endDate = new Date(endDate);
+    if (startDate) subscription.startDate = new Date(calendar(startDate));
+    if (endDate) subscription.endDate = new Date(calendar(endDate));
 
     // Recalculate duration if both present or just for sanity
     const start = new Date(subscription.startDate);
     const end = new Date(subscription.endDate);
-    if (day(end) < day(start)) return next(new AppError('Invalid date range',400));
-    subscription.duration = 1 + (day(end) - day(start)) / DAY;
+    if (!Number.isFinite(+start) || !Number.isFinite(+end) || day(end) < day(start)) return next(new AppError('Invalid date range',400));
+    subscription.duration = Math.max(1,1 + (day(end) - day(start)) / DAY - subscription.pausedDaysUsed);
     subscription.endDate = new Date(day(end) + DAY - 1);
     await savePeriod(subscription);
 
@@ -325,24 +407,22 @@ exports.updateSubscriptionPrice = catchAsync(async (req, res, next) => {
     });
 });
 
-// Toggle Status (Pause/Resume/Cancel)
-exports.updateSubscriptionStatus = catchAsync(async (req, res, next) => {
-    const { id } = req.params;
-    const { status, adminNotes } = req.body;
-    const pending = await Subscription.exists({ _id:id, status:'pending' });
-    if (pending && status === 'active') return exports.approveSubscriptionRequest(req,res,next);
-    if (pending && status === 'cancelled') return exports.rejectSubscriptionRequest(req,res,next);
-
-    const session = await mongoose.startSession();
-    session.startTransaction();
-
-    try {
-        const subscription = await Subscription.findById(id).session(session);
-        if (!subscription) throw new AppError('Subscription not found', 404);
-
+async function changeStatus(subscription,status,adminNotes,session) {
+        if (!['active','paused','cancelled','completed','expired'].includes(status) ||
+            ['pending','cancelled','rejected'].includes(subscription.status))
+            throw new AppError('Refresh the plan before changing its status',409);
+        if (status==='active' && day(subscription.endDate)<today())
+            throw new AppError('Extend the expired plan before resuming it',409);
+        if (status==='cancelled' && subscription.renewedFrom) {
+            await Subscription.updateOne({_id:subscription.renewedFrom,renewedBy:subscription._id},
+                {$unset:{renewedBy:1}},{session});
+            await require('../models/mealCheckout').updateOne({orderId:subscription._id},{$unset:{renewalFor:1}},{session});
+        }
+        if (status!=='active') await DailyDelivery.updateMany({subscriptionId:subscription._id,
+            dateString:{$gte:iso(today())},status:{$in:waiting}},{$set:skipStop},{session});
         subscription.status = status;
         if (adminNotes) subscription.adminNotes = adminNotes;
-        await subscription.save({ session });
+
 
         // If cancelled, check if we need to reverse a referral reward
         if (status === 'cancelled') {
@@ -376,6 +456,26 @@ exports.updateSubscriptionStatus = catchAsync(async (req, res, next) => {
                 }
             }
         }
+
+}
+
+// Toggle Status (Pause/Resume/Cancel)
+exports.updateSubscriptionStatus = catchAsync(async (req, res, next) => {
+    const { id } = req.params;
+    const { status, adminNotes } = req.body;
+    const pending = await Subscription.exists({ _id:id, status:'pending' });
+    if (pending && status === 'active') return exports.approveSubscriptionRequest(req,res,next);
+    if (pending && ['cancelled','rejected'].includes(status)) return exports.rejectSubscriptionRequest(req,res,next);
+
+    const session = await mongoose.startSession();
+    session.startTransaction();
+
+    try {
+        const subscription = await Subscription.findById(id).session(session);
+        if (!subscription) throw new AppError('Subscription not found', 404);
+
+        await changeStatus(subscription,status,adminNotes,session);
+        await subscription.save({session});
 
         await session.commitTransaction();
         session.endSession();
@@ -433,6 +533,10 @@ exports.updateSubscriptionDetails = catchAsync(async (req, res, next) => {
             coordinates: deliveryAddress.coordinates || subscription.deliveryAddress.coordinates
         };
     }
+    if (quantity!==undefined && (!Number.isSafeInteger(Number(quantity)) || Number(quantity)<1))
+        throw new AppError('Invalid quantity',400);
+    if (duration!==undefined && (!Number.isSafeInteger(Number(duration)) || Number(duration)<1))
+        throw new AppError('Invalid duration',400);
     if (planType && ['lunch', 'dinner', 'both'].includes(planType)) {
         subscription.planType = planType;
     }
@@ -444,13 +548,11 @@ exports.updateSubscriptionDetails = catchAsync(async (req, res, next) => {
         subscription.duration = Math.max(1, Number(duration));
     }
     if (startDate) {
-        const s = new Date(startDate);
-        s.setHours(0, 0, 0, 0);
+        const s = new Date(calendar(startDate));
         subscription.startDate = s;
     }
     if (endDate) {
-        const e = new Date(endDate);
-        e.setHours(23, 59, 59, 999);
+        const e = new Date(calendar(endDate)+DAY-1);
         subscription.endDate = e;
     }
     if (quantity !== undefined && !isNaN(Number(quantity))) {
@@ -459,26 +561,25 @@ exports.updateSubscriptionDetails = catchAsync(async (req, res, next) => {
     if (rotiPreference) {
         subscription.rotiPreference = rotiPreference.trim();
     }
-    if (status && ['pending', 'active', 'paused', 'completed', 'cancelled', 'rejected', 'expired'].includes(status)) {
-        subscription.status = status;
-    }
+
     if (adminNotes !== undefined) {
         subscription.adminNotes = adminNotes.trim();
     }
     if (req.body.deliverySequence !== undefined && !isNaN(Number(req.body.deliverySequence))) {
         subscription.deliverySequence = Math.max(0, Number(req.body.deliverySequence));
-        // Update any pending daily deliveries today with this sequence
-        try {
-            await DailyDelivery.updateMany(
-                { subscriptionId: subscription._id, status: { $in: ['scheduled', 'pending', 'confirmed', 'assigned', 'out_for_delivery'] } },
-                { deliverySequence: subscription.deliverySequence }
-            );
-        } catch (seqSyncErr) {
-            console.error('Failed to sync deliverySequence to dailyDeliveries:', seqSyncErr.message);
-        }
     }
 
-    await subscription.save();
+    await mongoose.connection.transaction(async session=>{
+        if (status && status!==subscription.status)
+            await changeStatus(subscription,status,adminNotes,session);
+        await savePeriod(subscription,session);
+        const details={};
+        for (const field of ['customerName','mobileNumber','deliveryAddress','deliverySequence','quantity','rotiPreference','planName'])
+            if (req.body[field]!==undefined) details[field]=subscription[field];
+        if (Object.keys(details).length) await DailyDelivery.updateMany({
+            subscriptionId:subscription._id,dateString:{$gte:iso(today())},status:{$in:waiting}
+        },{$set:details},{session});
+    });
 
     // Re-generate daily delivery records if active or paused
     try {
@@ -497,32 +598,7 @@ exports.updateSubscriptionDetails = catchAsync(async (req, res, next) => {
 
 // Admin Add Pause
 exports.adminAddPause = catchAsync(async (req, res, next) => {
-    const { id } = req.params;
-    const { date, reason } = req.body;
-
-    if (!date) return next(new AppError('Date is required', 400));
-
-    const subscription = await Subscription.findById(id);
-    if (!subscription) return next(new AppError('Subscription not found', 404));
-
-    if (subscription.status !== 'active') {
-        return next(new AppError('Only active subscriptions can be paused', 400));
-    }
-
-    // Add pause request as approved
-    subscription.pauseRequests.push({
-        date: new Date(date),
-        status: 'approved',
-        reason: reason || 'Admin Manual Pause'
-    });
-    subscription.pausedDaysUsed += 1;
-
-    // Extend end date by 1 day
-    const newEndDate = new Date(subscription.endDate);
-    newEndDate.setDate(newEndDate.getDate() + 1);
-    subscription.endDate = newEndDate;
-    await savePeriod(subscription);
-
+    const subscription = await changeLeave(req, 'admin');
     res.status(200).json({
         success: true,
         message: 'Pause added successfully and plan extended by 1 day',
@@ -535,18 +611,17 @@ exports.adminAddPause = catchAsync(async (req, res, next) => {
 // ==========================================
 
 exports.getUserSubscriptions = catchAsync(async (req, res, next) => {
-    // Lazy expire: update status to 'expired' if endDate has passed for this user's subscriptions
-    const currentDate = new Date();
-    await Subscription.updateMany({
-        userId: req.user._id,
-        status: 'active',
-        endDate: { $lt: new Date(today()) }
-    }, {
-        $set: { status: 'expired' }
-    });
-
-    const subscriptions = await Subscription.find({ userId: req.user._id }).sort({ createdAt: -1 });
-    res.status(200).json({ success: true, count: subscriptions.length, data: subscriptions });
+    const dateString=iso(today());
+    const plans=await Subscription.find({userId:req.user._id}).select('-adminNotes -razorpayPaymentId -razorpayOrderId -deliveryLogs')
+        .sort({createdAt:-1}).lean();
+    const stops=await DailyDelivery.find({subscriptionId:{$in:plans.map(p=>p._id)},dateString})
+        .select('subscriptionId slot status deliveredAt').lean();
+    for (const plan of plans) {
+        if (plan.status==='active' && iso(plan.endDate)<dateString) plan.status='expired';
+        plan.todayDeliveries=stops.filter(stop=>String(stop.subscriptionId)===String(plan._id))
+            .map(({slot,status,deliveredAt})=>({slot,status,deliveredAt,dateString}));
+    }
+    res.status(200).json({success:true,count:plans.length,data:plans});
 });
 
 // ==========================================
@@ -554,31 +629,7 @@ exports.getUserSubscriptions = catchAsync(async (req, res, next) => {
 // ==========================================
 
 exports.requestPause = catchAsync(async (req, res, next) => {
-    const { id } = req.params;
-    const { date, reason } = req.body;
-
-    if (!date) return next(new AppError('Date is required for pause request', 400));
-
-    const subscription = await Subscription.findOne({ _id: id, userId: req.user._id });
-    if (!subscription) return next(new AppError('Subscription not found', 404));
-
-    if (subscription.status !== 'active') {
-        return next(new AppError('Only active subscriptions can be paused', 400));
-    }
-
-    const pendingRequests = subscription.pauseRequests.filter(r => r.status === 'pending').length;
-    if (subscription.pausedDaysUsed + pendingRequests >= 2) {
-        return next(new AppError('You have reached the maximum allowed pause requests (2 days)', 400));
-    }
-
-    subscription.pauseRequests.push({
-        date: new Date(date),
-        status: 'pending',
-        reason
-    });
-
-    await subscription.save();
-
+    const subscription = await changeLeave(req, 'request');
     res.status(200).json({
         success: true,
         message: 'Pause request submitted successfully',
@@ -587,24 +638,8 @@ exports.requestPause = catchAsync(async (req, res, next) => {
 });
 
 exports.approvePauseRequest = catchAsync(async (req, res, next) => {
-    const { id, requestId } = req.params;
-
-    const subscription = await Subscription.findById(id);
-    if (!subscription) return next(new AppError('Subscription not found', 404));
-
-    const request = subscription.pauseRequests.id(requestId);
-    if (!request) return next(new AppError('Pause request not found', 404));
-    if (request.status !== 'pending') return next(new AppError('Request already processed', 400));
-
-    request.status = 'approved';
-    subscription.pausedDaysUsed += 1;
-
-    // Extend end date by 1 day
-    const newEndDate = new Date(subscription.endDate);
-    newEndDate.setDate(newEndDate.getDate() + 1);
-    subscription.endDate = newEndDate;
-    await savePeriod(subscription);
-
+    const subscription = await changeLeave(req, 'approve');
+    const request = subscription.pauseRequests.id(req.params.requestId);
     // Notification
     notificationService.createNotification({
         userId: subscription.userId,
@@ -623,20 +658,8 @@ exports.approvePauseRequest = catchAsync(async (req, res, next) => {
 });
 
 exports.rejectPauseRequest = catchAsync(async (req, res, next) => {
-    const { id, requestId } = req.params;
-    const { reason } = req.body;
-
-    const subscription = await Subscription.findById(id);
-    if (!subscription) return next(new AppError('Subscription not found', 404));
-
-    const request = subscription.pauseRequests.id(requestId);
-    if (!request) return next(new AppError('Pause request not found', 404));
-
-    request.status = 'rejected';
-    if (reason) request.reason = reason;
-
-    await subscription.save();
-
+    const subscription = await changeLeave(req, 'reject');
+    const request = subscription.pauseRequests.id(req.params.requestId);
     // Notification
     notificationService.createNotification({
         userId: subscription.userId,
@@ -686,6 +709,9 @@ exports.createManualSubscription = catchAsync(async (req, res, next) => {
         return next(new AppError('Plan type must be lunch, dinner, or both', 400));
     }
 
+    if (startDate) calendar(startDate);
+    if (mobileNumber.replace(/\D/g,'').slice(-10).length!==10) throw new AppError('Check mobile number',400);
+    if (!Number.isSafeInteger(Number(quantity)) || Number(quantity)<1) throw new AppError('Invalid quantity',400);
     const dur = Number(duration);
     if (!Number.isInteger(dur) || dur < 1 || dur > 365) return next(new AppError('Invalid duration',400));
     const plans = await SubscriptionPlan.find({ planType, isActive:true });
