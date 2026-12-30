@@ -53,6 +53,7 @@ const dailyMenuSchema = new mongoose.Schema({
             price: { type: Number, default: 99 },
             isAvailable: { type: Boolean, default: true },
             image: { type: String, default: '/thali-regular.jpg' },
+            dinnerImage: { type: String },
             uniqueItems: {
                 type: [String],
                 default: []
@@ -68,6 +69,7 @@ const dailyMenuSchema = new mongoose.Schema({
             price: { type: Number, default: 119 },
             isAvailable: { type: Boolean, default: false },
             image: { type: String, default: '/thali-desi.jpg' },
+            dinnerImage: { type: String },
             uniqueItems: {
                 type: [String],
                 default: ['Boondi Raita', 'Lahsun Chutney']
@@ -83,6 +85,7 @@ const dailyMenuSchema = new mongoose.Schema({
             price: { type: Number, default: 199 },
             isAvailable: { type: Boolean, default: false },
             image: { type: String, default: '/thali-paneer.jpg' },
+            dinnerImage: { type: String },
             uniqueItems: {
                 type: [String],
                 default: ['Boondi Raita', '1 Gulab Jamun']

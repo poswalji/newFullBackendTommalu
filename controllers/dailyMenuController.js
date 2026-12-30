@@ -177,7 +177,7 @@ exports.getTodayMenu = catchAsync(async (req, res, next) => {
         const lunchPrice = sm.lunchPrice || 99;
         const parathaTypes = sm.parathaTypes || "Aloo Paratha, Paneer Paratha, Pyaj Paratha";
         const lunchAccompaniments = sm.lunchAccompaniments || "Fresh Dahi, Amul Butter, Hari Chutney, Achar";
-        const lunchImage = sm.lunchImage || sm.image || "/thali-enhanced.jpg";
+        const lunchImage = sm.lunchImage || "/thali-enhanced.jpg";
 
         const lunchIncludes = [
             parathaTypes ? `Parathas: ${parathaTypes}` : null,
@@ -330,6 +330,7 @@ exports.getTodayMenu = catchAsync(async (req, res, next) => {
             price: regularPrice,
             isAvailable: menu.thalis?.regular?.isAvailable !== false,
             image: menu.thalis?.regular?.image || "/thali-regular.jpg",
+            dinnerImage: menu.thalis?.regular?.dinnerImage || menu.thalis?.regular?.image || "/thali-regular.jpg",
             badge: "Everyday Value",
             uniqueItems: menu.thalis?.regular?.uniqueItems || [],
             items: regularItems
@@ -341,6 +342,7 @@ exports.getTodayMenu = catchAsync(async (req, res, next) => {
             price: desiPrice,
             isAvailable: Boolean(menu.thalis?.desiSpecial?.isAvailable),
             image: menu.thalis?.desiSpecial?.image || "/thali-desi.jpg",
+            dinnerImage: menu.thalis?.desiSpecial?.dinnerImage || menu.thalis?.desiSpecial?.image || "/thali-desi.jpg",
             badge: "Desi Ghee & Raita",
             uniqueItems: menu.thalis?.desiSpecial?.uniqueItems || ["Boondi Raita", "Lahsun Chutney"],
             items: desiItems
@@ -352,6 +354,7 @@ exports.getTodayMenu = catchAsync(async (req, res, next) => {
             price: paneerPrice,
             isAvailable: Boolean(menu.thalis?.paneerSpecial?.isAvailable),
             image: menu.thalis?.paneerSpecial?.image || "/thali-paneer.jpg",
+            dinnerImage: menu.thalis?.paneerSpecial?.dinnerImage || menu.thalis?.paneerSpecial?.image || "/thali-paneer.jpg",
             badge: "Royal Paneer Feast",
             uniqueItems: menu.thalis?.paneerSpecial?.uniqueItems || ["Boondi Raita", "1 Gulab Jamun"],
             items: paneerItems
@@ -574,15 +577,24 @@ exports.updateMenu = catchAsync(async (req, res, next) => {
         menu.thalis.paneerSpecial.isAvailable = Boolean(req.body.paneerAvailable);
     }
 
-    // Save Thali Images (AI generated, uploaded, or default)
-    if (req.body.regularImage !== undefined) {
-        menu.thalis.regular.image = req.body.regularImage;
-    }
-    if (req.body.desiImage !== undefined) {
-        menu.thalis.desiSpecial.image = req.body.desiImage;
-    }
-    if (req.body.paneerImage !== undefined) {
-        menu.thalis.paneerSpecial.image = req.body.paneerImage;
+    // Keep image as lunch for old clients. Snapshot the old shared photo
+    // before the first lunch edit, so dinner never inherits the replacement.
+    for (const [key, prefix, fallback] of [
+        ['regular', 'regular', '/thali-regular.jpg'],
+        ['desiSpecial', 'desi', '/thali-desi.jpg'],
+        ['paneerSpecial', 'paneer', '/thali-paneer.jpg']
+    ]) {
+        const lunch = req.body[prefix + 'Image'];
+        const dinner = req.body[prefix + 'DinnerImage'];
+        const thali = menu.thalis[key];
+        if (typeof dinner === 'string') thali.dinnerImage = dinner.trim() || fallback;
+        if (typeof lunch === 'string') {
+            const nextPhoto = lunch.trim() || fallback;
+            if (!thali.dinnerImage && nextPhoto !== thali.image) {
+                thali.dinnerImage = thali.image || fallback;
+            }
+            thali.image = nextPhoto;
+        }
     }
     if (req.body.sundayImage !== undefined) {
         menu.sundayMenu.image = req.body.sundayImage;
