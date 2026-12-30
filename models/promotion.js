@@ -171,7 +171,7 @@ promotionSchema.methods.isValid = function(userId = null, orderAmount = 0, store
   // Check user eligibility
   if (userId) {
     const userUses = this.usedBy.filter(
-      usage => usage.userId.toString() === userId.toString()
+      usage => usage.userId?.toString() === userId.toString()
     ).length;
     
     if (userUses >= this.maxUsesPerUser) {
@@ -201,7 +201,7 @@ promotionSchema.methods.isValid = function(userId = null, orderAmount = 0, store
 };
 
 // Method to calculate discount
-promotionSchema.methods.calculateDiscount = function(orderAmount) {
+promotionSchema.methods.calculateDiscount = function(orderAmount, deliveryCharge = 0) {
   let discount = 0;
   
   switch (this.type) {
@@ -217,7 +217,7 @@ promotionSchema.methods.calculateDiscount = function(orderAmount) {
       break;
       
     case 'free_delivery':
-      discount = 0; // Delivery fee will be set to 0
+      discount = Math.max(0, deliveryCharge);
       break;
       
     case 'buy_one_get_one':
@@ -226,6 +226,7 @@ promotionSchema.methods.calculateDiscount = function(orderAmount) {
       break;
   }
   
+  if (this.type !== 'free_delivery') discount = Math.min(discount, orderAmount);
   return Math.round(discount * 100) / 100; // Round to 2 decimal places
 };
 
@@ -242,8 +243,8 @@ promotionSchema.methods.apply = function(userId, orderId, orderAmount, discount)
 };
 
 // Static method to find valid promotion by code
-promotionSchema.statics.findValidByCode = async function(code, userId, orderAmount, storeId, phone) {
-  const promotion = await this.findOne({ code: code.toUpperCase(), isActive: true });
+promotionSchema.statics.findValidByCode = async function(code, userId, orderAmount, storeId, phone, session = null) {
+  const promotion = await this.findOne({ code: code.trim().toUpperCase(), isActive: true }).session(session);
   
   if (!promotion) {
     return { promotion: null, reason: 'Promotion code not found' };
@@ -254,29 +255,29 @@ promotionSchema.statics.findValidByCode = async function(code, userId, orderAmou
     return { promotion, reason: validation.reason };
   }
 
-  // ✅ Check first order restriction for FIRST20 or targetUsers === 'new_users'
-  if (promotion.targetUsers === 'new_users' || promotion.code === 'FIRST20') {
+  const first = promotion.targetUsers === 'new_users' || promotion.code === 'FIRST20';
+  const returning = promotion.targetUsers === 'existing_users';
+  const identities = [];
+  if (userId) identities.push({userId});
+  if (phone) identities.push({customerPhone:phone}, {'deliveryAddress.phone':phone});
+  if (first || returning) {
+    if (!identities.length) return {promotion, reason:'Enter your phone number to check eligibility.'};
     const Order = mongoose.models.Order || require('./orderSchema');
-    const conditions = [];
-    if (userId) conditions.push({ userId });
-    if (phone) {
-      conditions.push({ customerPhone: phone });
-      conditions.push({ 'deliveryAddress.phone': phone });
-    }
-
-    if (conditions.length === 0) {
-      return { promotion, reason: 'FIRST20 offer is only valid on your first order. Please log in or provide your phone number.' };
-    }
-
-    const orderCount = await Order.countDocuments({
-      $or: conditions,
-      status: { $in: ['Pending', 'Confirmed', 'Delivered', 'OutForDelivery', 'Preparing', 'ReadyForPickup'] }
-    });
-    if (orderCount > 0) {
-      return { promotion, reason: 'FIRST20 offer is only valid on your first order' };
-    }
+    const prior = await Order.exists({ $or: identities, status: { $in: [
+      'Pending','Confirmed','Delivered','OutForDelivery','Preparing','ReadyForPickup',
+      'pending','confirmed','preparing','ready','assigned','accepted','picked_up',
+      'out_for_delivery','delivered','payment_received'
+    ] } }).session(session);
+    if (first && prior) return {promotion, reason:promotion.code + ' is only valid on your first order'};
+    if (returning && !prior) return {promotion, reason:'For returning customers only'};
   }
-  
+  if (phone && promotion.maxUsesPerUser && promotion.usedBy.length) {
+    const Order = mongoose.models.Order || require('./orderSchema');
+    const uses = await Order.countDocuments({ _id: { $in: promotion.usedBy.map(x=>x.orderId) },
+      $or: identities }).session(session);
+    if (uses >= promotion.maxUsesPerUser) return {promotion, reason:'You have already used this promotion'};
+  }
+
   return { promotion, reason: null };
 };
 
