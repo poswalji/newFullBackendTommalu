@@ -39,3 +39,23 @@ test('stock guards, conflict and updated quantity',async()=>{
  await assert.rejects(adjust(1),{status:409});
  assert.equal((await adjust(1)).data.currentStock,2);
 });
+test('one customer event, push and email per status, with optional external email',async()=>{
+ const calls={push:0,email:0,event:0,db:0};
+ const modules={
+   '../utils/firebase':{sendUserPushNotification:()=>{calls.push++;return Promise.resolve(1)},emitToAdmin:()=>{},emitToUser:()=>calls.event++,writeNotification:()=>calls.event++},
+   '../utils/emailService':{sendOrderTrackingEmail:async()=>calls.email++},
+   '../utils/logger':{info:()=>{}},
+   '../models/notificationSchema':{create:async d=>{calls.db++;return {...d,_id:'test',populate:async()=>{},createdAt:new Date()}}}
+ };
+ const api={};
+ vm.runInNewContext('(function(exports,require){'+fs.readFileSync(require.resolve('../services/notificationService'),'utf8')+'\n})',{console}).call(api,api,k=>modules[k]||{});
+ const order={_id:'abc123',userId:{_id:'tester',email:'test@example.invalid'}};
+ await api.notifyCustomerOrderUpdate(order,'Delivered');
+ assert.deepEqual(calls,{push:1,email:1,event:1,db:1});
+ await api.notifyCustomerOrderUpdate(order,'Confirmed',{skipEmail:true});
+ assert.deepEqual(calls,{push:2,email:1,event:2,db:2});
+});
+test('test notification reports provider rejection',async()=>{
+ const api=controller('notification',{'../models/user':{findById:async()=>({fcmTokens:['test']})},'../utils/firebase':{sendUserPushNotification:async()=>0}});
+ await assert.rejects(run(api.testPushNotification,{}),{status:502});
+});

@@ -19,6 +19,7 @@ exports.createNotification = async ({
   relatedModel = null,
   metadata = {},
   skipPush = false,
+  skipEmail = false,
   skipRealtime = false
 }) => {
   try {
@@ -64,7 +65,7 @@ exports.createNotification = async ({
           {
             type: notification.type || 'general',
             relatedId: notification.relatedId ? notification.relatedId.toString() : '',
-            url: `/customer/orders`
+            url: metadata?.url || (notification.userId?.role === "admin" ? "/admin/orders" : "/customer/orders")
           }
         );
       } catch (fcmError) {
@@ -79,7 +80,7 @@ exports.createNotification = async ({
     });
 
     // Send email notification for order-related notifications (tracking)
-    if (type === 'order_created' || type === 'order_status_updated') {
+    if (!skipEmail && (type === 'order_created' || type === 'order_status_updated')) {
       try {
         const user = await User.findById(userId).select('email name role');
         if (user && user.email) {
@@ -138,7 +139,7 @@ exports.createNotification = async ({
   }
 };
 
-exports.notifyCustomerOrderUpdate = async (order, status) => {
+exports.notifyCustomerOrderUpdate = async (order, status, {skipEmail=false}={}) => {
   try {
     const cleanStatus = (status || '').toString().toLowerCase().replace(/[\s_-]+/g, '');
     let pushTitle = 'Order Status Updated';
@@ -174,7 +175,7 @@ exports.notifyCustomerOrderUpdate = async (order, status) => {
         const phone = order.metadata?.customerPhone;
         const email = order.metadata?.customerEmail;
         if (phone || email) {
-          const userDoc = await User.findOne({ $or: [{ phone: phone }, { email: email }] }).select('_id');
+          const userDoc = await User.findOne({role:'customer',status:{$ne:'suspended'}, $or: [...(phone?[{phone}]:[]), ...(email?[{email}]:[])] }).select('_id');
           if (userDoc) customerUserId = userDoc._id.toString();
         }
       } catch (findErr) {
@@ -184,6 +185,7 @@ exports.notifyCustomerOrderUpdate = async (order, status) => {
 
     if (customerUserId) {
       await this.createNotification({
+        skipEmail:true, skipPush:true, skipRealtime:true,
         userId: customerUserId,
         title,
         message,
@@ -200,14 +202,12 @@ exports.notifyCustomerOrderUpdate = async (order, status) => {
 
     // Emit specific event for customer via Firebase & FCM Push Notification
     try {
-      const orderPopulated = await Order.findById(order._id)
-        .populate('userId', 'name email')
-        .populate('storeId', 'storeName');
+      const orderPopulated = order;
 
       const { emitToUser, emitToAdmin, sendUserPushNotification } = require('../utils/firebase');
 
       if (customerUserId) {
-        emitToUser(customerUserId, 'order_status_update', {
+        await emitToUser(customerUserId, 'order_status_update', {
           orderId: order._id?.toString() || order._id,
           status,
           title: pushTitle,
@@ -216,7 +216,7 @@ exports.notifyCustomerOrderUpdate = async (order, status) => {
         });
 
         // Trigger FCM Mobile / Web Push Notification to customer
-        sendUserPushNotification(customerUserId, pushTitle, pushBody, {
+        await sendUserPushNotification(customerUserId, pushTitle, pushBody, {
           orderId: order._id?.toString() || order._id,
           type: 'order_status_update',
           status: status,
@@ -225,7 +225,7 @@ exports.notifyCustomerOrderUpdate = async (order, status) => {
       }
 
       // Also emit to admin role for order status updates
-      emitToAdmin('order_status_update', {
+      await emitToAdmin('order_status_update', {
         orderId: order._id?.toString() || order._id,
         status,
         message,
@@ -236,6 +236,7 @@ exports.notifyCustomerOrderUpdate = async (order, status) => {
       console.warn('Firebase emit failed for customer:', firebaseError.message);
     }
 
+    if(skipEmail)return;
     // Send email notification to customer for order tracking
     try {
       const customerUserId = order.userId?._id || order.userId;
@@ -314,7 +315,7 @@ exports.notifyAdminNewOrder = async (order) => {
       };
       emitToAdmin('new_order', adminOrderPayload);
 
-      sendAdminPushNotification(
+      await sendAdminPushNotification(
         '🔔 New Order Placed!',
         `Order #${adminOrderPayload.orderNumber} placed for ₹${order.finalPrice}`,
         {
@@ -357,6 +358,7 @@ exports.notifyAdminDeliveryAssignment = async (order) => {
     const notificationPromises = admins.map(admin =>
       this.createNotification({
         userId: admin._id,
+        skipPush:true,skipRealtime:true,
         title: '🚚 New Delivery Assignment',
         message: `Order #${orderNumber} is ready for delivery. Customer: ${customerName}`,
         type: 'delivery_assigned',
@@ -387,7 +389,7 @@ exports.notifyAdminDeliveryAssignment = async (order) => {
           customerPhone,
           deliveryAddress: orderPopulated.deliveryAddress,
           finalPrice: orderPopulated.finalPrice,
-          storeName: orderPopulated.storeId?.storeName || 'Store'
+          storeName: 'Tommalu'
         });
       });
     } catch (firebaseError) {
@@ -396,13 +398,13 @@ exports.notifyAdminDeliveryAssignment = async (order) => {
 
     // Send push notification to admins
     try {
-      sendAdminPushNotification(
+      await sendAdminPushNotification(
         '🚚 New Delivery Assignment',
         `Order #${orderNumber} is ready for delivery. Customer: ${customerName}`,
         {
           orderId: orderPopulated._id?.toString() || orderPopulated._id,
           type: 'delivery_assigned',
-          url: '/admin/delivery'
+          url: '/admin/delivery-boys'
         }
       ).catch(err => console.warn('Error sending FCM push for delivery:', err.message));
     } catch (pushErr) {

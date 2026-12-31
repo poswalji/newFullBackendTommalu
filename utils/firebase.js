@@ -82,12 +82,12 @@ exports.emitToUser = (userId, event, data) => {
     const db = exports.getDB();
     const userRef = db.ref(`notifications/${userId}`);
     const notificationRef = userRef.push();
-    notificationRef.set({
+    return notificationRef.set({
       event,
       data: sanitizeForFirebase(data),
       timestamp: admin.database.ServerValue.TIMESTAMP,
       read: false
-    });
+    }).catch(err=>console.warn('User event failed',err.message));
   } catch (error) {
     console.warn('Firebase emit failed for user:', error.message);
   }
@@ -233,7 +233,7 @@ exports.sendAdminPushNotification = async (title, body, dataPayload = {}) => {
           renotify: false
         },
         fcmOptions: {
-          link: stringifiedData.url || '/admin/orders'
+          link: new URL(stringifiedData.url || '/admin/orders','https://tommalu.com').href
         }
       },
       android: {
@@ -252,11 +252,12 @@ exports.sendAdminPushNotification = async (title, body, dataPayload = {}) => {
     if (response.failureCount > 0) {
       const failedTokens = [];
       response.responses.forEach((resp, idx) => {
-        if (!resp.success) {
+        if (['messaging/invalid-registration-token','messaging/registration-token-not-registered'].includes(resp.error?.code)) {
           failedTokens.push(tokens[idx]);
         }
       });
       if (failedTokens.length > 0) {
+        await User.updateMany({fcmToken:{$in:failedTokens}},{$unset:{fcmToken:1}});
         // Remove these tokens from all users to clean up DB
         await User.updateMany(
           { fcmTokens: { $in: failedTokens } },
@@ -286,7 +287,7 @@ exports.sendUserPushNotification = async (userId, title, body, dataPayload = {})
       userDoc = await User.findById(userIdStr);
     }
 
-    if (!userDoc) {
+    if (!userDoc || userDoc.status==='suspended' || userDoc.role==='storeOwner') {
       return;
     }
 
@@ -323,7 +324,7 @@ exports.sendUserPushNotification = async (userId, title, body, dataPayload = {})
           renotify: false
         },
         fcmOptions: {
-          link: stringifiedData.url || '/customer/orders'
+          link: new URL(stringifiedData.url || '/customer/orders','https://tommalu.com').href
         }
       },
       android: {
@@ -336,17 +337,18 @@ exports.sendUserPushNotification = async (userId, title, body, dataPayload = {})
     };
 
     const response = await adminInst.messaging().sendEachForMulticast(message);
-    console.log(`[FCM] User Push Notification sent to ${userDoc.email || userDoc._id}. Success: ${response.successCount}, Failed: ${response.failureCount}`);
+    console.log('[FCM] Push accepted:',response.successCount,'failed:',response.failureCount);
 
     // Cleanup failed tokens
     if (response.failureCount > 0) {
       const failedTokens = [];
       response.responses.forEach((resp, idx) => {
-        if (!resp.success) {
+        if (['messaging/invalid-registration-token','messaging/registration-token-not-registered'].includes(resp.error?.code)) {
           failedTokens.push(tokens[idx]);
         }
       });
       if (failedTokens.length > 0) {
+        await User.updateMany({fcmToken:{$in:failedTokens}},{$unset:{fcmToken:1}});
         await User.updateOne(
           { _id: userDoc._id },
           { $pullAll: { fcmTokens: failedTokens } }
@@ -354,6 +356,7 @@ exports.sendUserPushNotification = async (userId, title, body, dataPayload = {})
         console.log(`[FCM] Cleaned up ${failedTokens.length} invalid user tokens.`);
       }
     }
+    return response.successCount;
   } catch (error) {
     console.error('❌ FCM sendUserPushNotification Error:', error.message);
   }

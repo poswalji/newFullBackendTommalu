@@ -171,20 +171,21 @@ exports.testPushNotification = asyncHandler(async (req, res, next) => {
     });
   }
 
-  await sendUserPushNotification(
+  const accepted=await sendUserPushNotification(
     user._id,
     '🔔 Test Push Notification - Tommalu',
     'Great news! Firebase Push Notifications are connected and working properly.',
     {
       type: 'test_notification',
-      url: '/admin/orders',
+      url: req.user.role==='admin'?'/admin/orders':'/customer/orders',
       timestamp: String(Date.now())
     }
   );
 
+  if (!accepted) return next(new AppError('Push service did not accept this test. Check device registration.',502));
   res.status(200).json({
     success: true,
-    message: `Test push notification sent to ${uniqueTokens.length} registered device(s)!`,
+    message: `Push service accepted the test for ${accepted} device(s).`,
     tokensCount: uniqueTokens.length
   });
 });
