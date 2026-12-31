@@ -1265,11 +1265,11 @@ exports.getDeliveryOrders = asyncHandler(async (req, res, next) => {
             paymentStatus: order.paymentStatus,
             failureReason: order.failureReason,
             deliveredAt: order.deliveredTime,
-            timeSlot: (order.metadata?.mealType || order.timeSlot || 'any').toLowerCase(),
+            timeSlot: (order.metadata?.mealType || order.timeSlot || 'lunch').toLowerCase(),
             paymentMethod: order.paymentMethod || 'cash_on_delivery',
             status: order.status,
             assignedTo: order.assignedTo,
-            area: order.area && !['other','Area Not Assigned'].includes(order.area) ? order.area : (order.metadata?.area || order.deliveryAddress?.city || 'Home Delivery'),
+            area: order.area && !['other','Area Not Assigned'].includes(order.area) ? order.area : (order.metadata?.area || order.deliveryAddress?.city || 'Area Not Assigned'),
             createdAt: order.createdAt,
             specialInstructions: isHomemade ? (order.metadata?.specialInstructions || order.notes || '') : (order.specialInstructions || order.notes || ''),
             source: order.source || 'website',
@@ -1300,7 +1300,7 @@ exports.getDeliveryOrders = asyncHandler(async (req, res, next) => {
             paymentMethod: lo.paymentMethod || 'cash_on_delivery',
             status: lo.status,
             assignedTo: lo.assignedTo,
-            area: lo.area && lo.area !== 'other' ? lo.area : (lo.deliveryAddress?.city || 'Home Delivery'),
+            area: lo.area && lo.area !== 'other' ? lo.area : (lo.deliveryAddress?.city || 'Area Not Assigned'),
             createdAt: lo.createdAt,
             specialInstructions: lo.specialInstructions || lo.adminNotes || '',
             source: 'homemade',
@@ -1337,12 +1337,12 @@ exports.getDeliveryOrders = asyncHandler(async (req, res, next) => {
             status: t.status,
             rawStatus: t.status,
             assignedTo: t.assignedTo,
-            area: t.area || 'Home Delivery',
+            area: t.area || 'Area Not Assigned',
             createdAt: t.createdAt,
             specialInstructions: t.notes || '',
             source: 'tiffin_subscription',
             isSubscription: true,
-            deliverySequence: t.deliverySequence || sub.deliverySequence || 0,
+            deliverySequence: t.deliverySequence ?? sub.deliverySequence ?? 0,
             collectionAmount: 0, // Prepaid!
             finalPrice: 0,
             sourceModel: 'DailyDelivery'
@@ -1356,80 +1356,11 @@ exports.getDeliveryOrders = asyncHandler(async (req, res, next) => {
         filteredList = filteredList.filter(d => (d.status || '').toLowerCase() === qStatus);
     }
 
-    // Helper to calculate waypoint on-the-way score (Lower score = earlier on the road / delivered first)
-    const getRouteWaypointScore = (item) => {
-        // 1. Explicit admin sequence (if set 1, 2, 3...) takes top priority
-        if (item.deliverySequence && Number(item.deliverySequence) > 0) {
-            return Number(item.deliverySequence);
-        }
-
-        const fullAddress = [
-            item.address?.street || '',
-            item.address?.landmark || '',
-            item.address?.label || '',
-            item.address?.city || '',
-            item.specialInstructions || '',
-            item.area || ''
-        ].join(' ').toLowerCase();
-
-        // 2. NIMS and Delhi Highway Route Sequence (From Highway into Campus):
-        // Waypoint 1: Chandwaji, Achrol Cut, Highway junctions (Highway Entrance - First on the road)
-        if (fullAddress.includes('chandwaji') || fullAddress.includes('delhi highway') || fullAddress.includes('achrol cut') || fullAddress.includes('highway') || fullAddress.includes('nh 11') || fullAddress.includes('nh-11') || fullAddress.includes('nh 48') || fullAddress.includes('nh-48')) {
-            return 100;
-        }
-        // Waypoint 2: Shobha Nagar / Outer approach
-        if (fullAddress.includes('shobha nagar') || fullAddress.includes('outer') || fullAddress.includes('bypass') || fullAddress.includes('service lane')) {
-            return 200;
-        }
-        // Waypoint 3: NIMS Main Entrance / Gate 1 / Gate 2 / Security Desk / Guard Room / Reception
-        if (fullAddress.includes('main gate') || fullAddress.includes('gate 1') || fullAddress.includes('gate 2') || fullAddress.includes('gate no') || fullAddress.includes('security') || fullAddress.includes('guard') || fullAddress.includes('front gate') || fullAddress.includes('entrance') || fullAddress.includes('reception')) {
-            return 300;
-        }
-        // Waypoint 4: Front Campus: Boys Hostels, Engineering Block, Law, Management, Pharmacy
-        if (fullAddress.includes('boys hostel') || fullAddress.includes('bh1') || fullAddress.includes('bh2') || fullAddress.includes('bh3') || fullAddress.includes('bh4') || fullAddress.includes('hostel 1') || fullAddress.includes('hostel 2') || fullAddress.includes('engineering') || fullAddress.includes('b.tech') || fullAddress.includes('pharmacy') || fullAddress.includes('law') || fullAddress.includes('management') || fullAddress.includes('polytechnic')) {
-            return 400;
-        }
-        // Waypoint 5: Central Campus Academic, Library, Admin Block, Canteen
-        if (fullAddress.includes('academic') || fullAddress.includes('library') || fullAddress.includes('admin block') || fullAddress.includes('auditorium') || fullAddress.includes('central') || fullAddress.includes('canteen') || fullAddress.includes('cafeteria')) {
-            return 500;
-        }
-        // Waypoint 6: Medical College, NIMS Hospital, Dental, OPD, Nursing, Trauma Center
-        if (fullAddress.includes('hospital') || fullAddress.includes('opd') || fullAddress.includes('medical college') || fullAddress.includes('dental') || fullAddress.includes('mbbs') || fullAddress.includes('emergency') || fullAddress.includes('trauma') || fullAddress.includes('nursing') || fullAddress.includes('ward') || fullAddress.includes('patient') || fullAddress.includes('doctor')) {
-            return 600;
-        }
-        // Waypoint 7: Girls Hostels (Inner campus)
-        if (fullAddress.includes('girls hostel') || fullAddress.includes('gh1') || fullAddress.includes('gh2') || fullAddress.includes('gh3') || fullAddress.includes('gh4') || fullAddress.includes('hostel 3') || fullAddress.includes('hostel 4') || fullAddress.includes('nursing hostel') || fullAddress.includes('medical hostel')) {
-            return 700;
-        }
-        // Waypoint 8: Inner campus Staff Quarters, Faculty Residences, Doctors Colony, Shishwar
-        if (fullAddress.includes('staff quarter') || fullAddress.includes('staff') || fullAddress.includes('doctor quarter') || fullAddress.includes('faculty') || fullAddress.includes('residence') || fullAddress.includes('prof') || fullAddress.includes('shishwar') || fullAddress.includes('flats') || fullAddress.includes('rear gate')) {
-            return 800;
-        }
-
-        // Default neutral middle score for unspecified locations
-        return 550;
-    };
-
-    // 1. First sort filteredList by deliverySequence or waypoint score
-    filteredList.sort((a, b) => {
-        const seqA = a.deliverySequence || 0;
-        const seqB = b.deliverySequence || 0;
-        if (seqA > 0 && seqB > 0) return seqA - seqB;
-        if (seqA > 0) return -1;
-        if (seqB > 0) return 1;
-
-        const scoreA = getRouteWaypointScore(a);
-        const scoreB = getRouteWaypointScore(b);
-        if (scoreA !== scoreB) return scoreA - scoreB;
-        const pincodeA = a.address?.pincode || '';
-        const pincodeB = b.address?.pincode || '';
-        if (pincodeA !== pincodeB) return pincodeA.localeCompare(pincodeB);
-        return (a.address?.street || '').localeCompare(b.address?.street || '');
-    });
+    filteredList = require('../services/mealRoute')(filteredList);
 
     // 2. Group by area
     const groupedOrders = filteredList.reduce((acc, order) => {
-        const area = order.area || 'Home Delivery';
+        const area = order.area || 'Area Not Assigned';
         if (!acc[area]) {
             acc[area] = [];
         }
@@ -1437,12 +1368,6 @@ exports.getDeliveryOrders = asyncHandler(async (req, res, next) => {
         return acc;
     }, Object.create(null));
 
-    // The route was sorted once above. Allocate a unique stop number across all areas.
-    filteredList.forEach((order,index)=>{
-        order.stopNumber=index+1;
-        order.stopLabel='Stop #'+order.stopNumber;
-        order.routePriority=order.stopLabel;
-    });
     const sortedGroupedOrders = groupedOrders;
 
     // Calculate rider cash summary for today's shift:

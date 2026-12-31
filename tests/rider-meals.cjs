@@ -6,6 +6,7 @@ test('rider gets distinct meal and packing details, only actionable cash in pend
   }});
   const daily={_id:'o',status:'Confirmed',paymentMethod:'cash_on_delivery',paymentStatus:'pending',customerPhone:'123',finalPrice:198,metadata:{isHomemade:true,mealType:'Dinner',plates:2,thaliName:'Regular Thali'}};
   const modules={
+    '../services/mealRoute':require('../services/mealRoute'),
     '../utils/asyncHandler':fn=>fn,
     '../models/orderSchema':find([daily,{...daily,_id:'p',paymentStatus:'paid'},{...daily,_id:'z',finalPrice:0}]),
     '../models/homemadeFood':{HomemadeFoodOrder:find([])},
@@ -21,4 +22,17 @@ test('rider gets distinct meal and packing details, only actionable cash in pend
   assert.equal(sub.quantity,3);assert.equal(sub.rotiPreference,'No ghee');assert.equal(sub.collectionAmount,0);
   assert.equal(order.items[0].quantity,2);assert.equal(order.phone,'123');assert.equal(order.timeSlot,'dinner');
   assert.equal(result.financials.cashPending,198);assert.equal(result.financials.codPendingCount,1);
+});
+
+test('one physical stop per matching address within an area and shift, preserving separate orders',()=>{
+  const route=require('../services/mealRoute');
+  const rows=[
+    ['t','Achrol','lunch','PG 2',1],['r','achrol','lunch',' PG  2 ',0],
+    ['x','Achrol','lunch','PG 1',2],['y','Achrol','dinner','PG 2',5],
+    ['z','NIMS','lunch','PG 2',1],['a','NIMS','lunch','',0],['b','NIMS','lunch','',0]
+  ].map(([id,area,timeSlot,street,deliverySequence])=>({id,area,timeSlot,address:{street},deliverySequence}));
+  const stops=list=>route(list).map(o=>[o.id,o.stopNumber]);
+  const expected=[['t',1],['r',1],['x',2],['y',1],['z',1],['a',2],['b',3]];
+  assert.deepEqual(stops(rows),expected);
+  assert.deepEqual(stops(rows.reverse().map(({address,...o})=>({...o,deliveryAddress:address}))),expected);
 });

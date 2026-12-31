@@ -24,7 +24,7 @@ test('shift routes, parallel tiffin generation, assignment, delivery, cash and p
   const transition=pq('../services/deliveryStatus',{'../models/user':User});
   const common={'../utils/asyncHandler':fn=>fn};
   const orders=pq('../controllers/orderController',{...common,'../models/user':User,'../models/menuItems':{},
-    '../models/store':{},'../models/cartSchema':{},'../services/notificationService':{},'../utils/emailService':{},
+    '../models/store':{},'../models/cartSchema':{},'../services/notificationService':{notifyCustomerOrderUpdate:async()=>{}},'../utils/emailService':{},
     './cartController':{},'../utils/storeUtils':{},'../services/deliveryStatus':transition});
   const dispatch=pq('../controllers/dispatchController',common);
   const {dayRange,routeTable}=require('../services/deliveryRouting');
@@ -107,4 +107,13 @@ test('shift routes, parallel tiffin generation, assignment, delivery, cash and p
   await assert.rejects(batch(rows,'assign',b,true),/inactive/);
   const areas=await call(dispatch.getAllAreas);
   assert.equal(areas.data[0].statistics.totalDeliveries,80);
+  const meals=await Stop.find({subscriptionId:subs[20]._id});
+  const expected={lunch:4,dinner:2};
+  await batch(meals.map(m=>({id:m._id,type:'tiffin',deliverySequence:expected[m.slot]})),'sequence');
+  await generate();
+  const tomorrow=new Date(Date.now()+86400000);
+  await generate(tomorrow);
+  const saved=await Stop.find({subscriptionId:subs[20]._id});
+  assert.equal(saved.length,4);
+  for (const meal of saved) assert.equal(meal.deliverySequence,expected[meal.slot]);
 });

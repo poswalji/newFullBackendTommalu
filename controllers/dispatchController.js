@@ -100,7 +100,7 @@ exports.getUnifiedDispatch = asyncHandler(async (req, res, next) => {
           locationLink: o.deliveryAddress?.locationLink || ''
         },
         area: o.area && !['other','Area Not Assigned'].includes(o.area) ? o.area : (o.metadata?.area || o.deliveryAddress?.city || 'Area Not Assigned'),
-        timeSlot: (o.timeSlot || o.metadata?.mealType || 'lunch').toLowerCase(),
+        timeSlot: (o.metadata?.mealType || o.timeSlot || 'lunch').toLowerCase(),
         amount: o.finalPrice || 0,
         paymentMethod: o.paymentMethod || 'cash_on_delivery',
         paymentStatus: o.paymentStatus || (o.paymentId ? 'received' : 'pending'),
@@ -140,7 +140,7 @@ exports.getUnifiedDispatch = asyncHandler(async (req, res, next) => {
           pincode: lo.deliveryAddress?.pincode || ''
         },
         area: lo.area && lo.area !== 'other' ? lo.area : (lo.deliveryAddress?.city || 'Area Not Assigned'),
-        timeSlot: (lo.preferredDeliverySlot === 'evening' ? 'dinner' : 'lunch'),
+        timeSlot: (['evening','dinner'].includes(String(lo.preferredDeliverySlot).toLowerCase()) ? 'dinner' : 'lunch'),
         amount: lo.finalAmount || lo.totalAmount || 0,
         paymentMethod: lo.paymentMethod || 'cash_on_delivery',
         paymentStatus: lo.paymentStatus || 'pending',
@@ -306,25 +306,9 @@ exports.getUnifiedDispatch = asyncHandler(async (req, res, next) => {
     );
   }
 
-  // Sort by area, then timeSlot, then createdAt
-  filtered.sort((a, b) => {
-    // Put unassigned first
-    if (!a.assignedTo && b.assignedTo) return -1;
-    if (a.assignedTo && !b.assignedTo) return 1;
+  filtered = require('../services/mealRoute')(filtered);
 
-    // Then area
-    const areaCompare = (a.area || '').localeCompare(b.area || '');
-    if (areaCompare !== 0) return areaCompare;
-
-    // Then slot (lunch before dinner)
-    if (a.timeSlot === 'lunch' && b.timeSlot === 'dinner') return -1;
-    if (a.timeSlot === 'dinner' && b.timeSlot === 'lunch') return 1;
-
-    return new Date(b.createdAt) - new Date(a.createdAt) || a.id.localeCompare(b.id);
-  });
-
-  // Pagination
-  const p = Math.max(1, parseInt(page) || 1);
+  const p = Math.max(1,parseInt(page) || 1);
   const l = Math.min(200,Math.max(1,parseInt(limit) || 100));
   const totalRecords = filtered.length;
   const paginatedDeliveries = filtered.slice((p - 1) * l, p * l);
