@@ -718,10 +718,11 @@ const { priceMeal, capturedPayment } = require('../services/mealPricing');
 const { getRazorpayClient } = require('./razorpayController');
 
 exports.placeOrder = catchAsync(async (req, res, next) => {
+    if (!req.user?._id) return next(new AppError('Sign in before placing an order.', 401));
     const { idempotencyKey } = req.body;
     if (typeof idempotencyKey !== 'string' || !/^[a-zA-Z0-9_-]{16,100}$/.test(idempotencyKey))
         return next(new AppError('Please reopen checkout', 400));
-    const owner = String(req.user?._id || 'guest');
+    const owner = String(req.user._id);
     const key = owner + ':' + idempotencyKey;
     const existing = await Checkout.findById(key);
     if (existing?.orderId)
@@ -760,7 +761,6 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
     const { customerName, mobileNumber, area, customAddress, quantity, slot, locationLink } = req.body;
     const promoCode = typeof req.body.promoCode === 'string' ? req.body.promoCode.trim().toUpperCase() : '';
     // Basic Validation
-    require('../services/phoneAuth').requireVerifiedCheckout(req.user, mobileNumber);
     if (!customerName || !mobileNumber || !area || !quantity || !slot) {
         return next(new AppError('All fields are required', 400));
     }
@@ -852,7 +852,7 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
 
     // Create Order
     const draft = {
-        userId: req.user ? req.user._id : new mongoose.Types.ObjectId(), // Valid ID placeholder
+        userId: req.user._id,
         customerName: customerName,
         customerPhone: mobileNumber,
         storeId: refs.store._id,

@@ -106,7 +106,6 @@ async function submit(req, res) {
     } else {
         if (razorpayOrderId || req.body.paymentMethod === 'online')
             throw new AppError('Original checkout not found. Please contact support.', 409);
-        require('../services/phoneAuth').requireVerifiedCheckout(req.user, req.body.mobileNumber);
         const quote = await buildDraft(req.body, req.user, req.prepareSubscription);
         checkout = new Checkout({ _id: key, owner, renewalFor:quote.draft.data.renewedFrom, ...quote });
         if (req.prepareSubscription) {

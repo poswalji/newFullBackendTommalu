@@ -122,17 +122,6 @@ exports.loginUser = asyncHandler(async (req, res, next) => {
         return next(error);
     }
 
-    return issueSession(req, res, user);
-});
-
-const phoneAuth = require('../services/phoneAuth');
-exports.phoneConfig = (req, res) => res.set('Cache-Control','no-store').json({ enabled:phoneAuth.enabled() });
-exports.phoneLogin = asyncHandler(async (req, res) => {
-    const user = await phoneAuth.exchange(req.body, req.user);
-    return issueSession(req, res, user);
-});
-
-function issueSession(req, res, user) {
     // Generate tokens
     const token = user.generateAuthToken();
     const refreshToken = jwt.sign(
@@ -166,13 +155,12 @@ function issueSession(req, res, user) {
             email: user.email,
             role: user.role,
             phone: user.phone,
-            verifiedMobile: user.verifiedMobile,
             addresses: user.addresses || [],
             tokens: user.tokens,
             unseenTokenRewards: user.unseenTokenRewards
         }
     });
-}
+});
 
 // ✅ NEW: Logout User
 exports.logoutUser = asyncHandler(async (req, res, next) => {
@@ -306,7 +294,6 @@ exports.googleAuth = asyncHandler(async (req, res, next) => {
                 email: user.email,
                 role: user.role,
                 phone: user.phone || '',
-                verifiedMobile: user.verifiedMobile,
                 addresses: user.addresses || [],
                 avatar: user.avatar,
                 tokens: user.tokens,
@@ -333,7 +320,6 @@ exports.getMe = asyncHandler(async (req, res, next) => {
             email: user.email,
             role: user.role,
             phone: user.phone,
-            verifiedMobile: user.verifiedMobile,
             addresses: user.addresses || [],
             status: user.status,
             adminRole: user.adminRole,
@@ -351,8 +337,6 @@ exports.updateProfile = asyncHandler(async (req, res, next) => {
         if (req.body[k] !== undefined) updates[k] = req.body[k];
     });
 
-    if (req.user.verifiedMobile && updates.phone !== undefined && updates.phone !== req.user.verifiedMobile)
-        return next(new AppError('Your verified login number cannot be edited here.',409));
     const user = await User.findByIdAndUpdate(req.user._id, updates, { new: true, runValidators: true });
     if (!user) return next(new AppError('User not found', 404));
     res.status(200).json({
@@ -363,7 +347,6 @@ exports.updateProfile = asyncHandler(async (req, res, next) => {
             email: user.email,
             role: user.role,
             phone: user.phone,
-            verifiedMobile: user.verifiedMobile,
             addresses: user.addresses || [],
             tokens: user.tokens,
             unseenTokenRewards: user.unseenTokenRewards
@@ -488,7 +471,6 @@ exports.verifyEmail = asyncHandler(async (req, res, next) => {
             email: user.email,
             role: user.role,
             phone: user.phone,
-            verifiedMobile: user.verifiedMobile,
             emailVerified: user.emailVerified,
             addresses: user.addresses || [],
             tokens: user.tokens,
@@ -684,7 +666,6 @@ exports.resetPassword = asyncHandler(async (req, res, next) => {
             email: user.email,
             role: user.role,
             phone: user.phone,
-            verifiedMobile: user.verifiedMobile,
             addresses: user.addresses || [],
             tokens: user.tokens,
             unseenTokenRewards: user.unseenTokenRewards

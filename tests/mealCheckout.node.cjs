@@ -76,7 +76,7 @@ test('prepare, capture, retry after failed write, replay and COD', async () => {
     }};
     const lookup = {findOne:async()=>({_id:'food'})};
     const mocks = {
-        '../services/phoneAuth':{requireVerifiedCheckout:()=>{}},
+        '../models/user':{updateOne:async()=>{} },
         '../services/orderReceipt':{schedule:()=>{} },
         '../services/mealDisplay':require('../services/mealDisplay'),
         '../services/deliveryRouting':{routeOrder:async()=>({area:'Test',assignedTo:null})},
@@ -96,11 +96,16 @@ test('prepare, capture, retry after failed write, replay and COD', async () => {
     const body = {idempotencyKey:'checkout-key-for-test', expectedPaise:29800,
         customerName:'Test', mobileNumber:'0000000000', area:'Test',customAddress:'Test',
         lines:[regular,paneer],quantity:2,slot:'Lunch',itemsTotal:298,deliveryCharge:0};
-    const call = (data, prepareMeal=false) => handlers.placeOrder({body:{...data},prepareMeal},
+    const call = (data, prepareMeal=false, user={_id:'buyer'}) => handlers.placeOrder({body:{...data},prepareMeal,user},
         {status(){return this;},json:value=>value},error=>{throw error;});
+    for (const prepare of [true,false])
+        await assert.rejects(call({...body,userId:'buyer'},prepare,null),/Sign in/);
+    assert.equal(docs.size,0);
     assert.equal((await call({...body,expectedPaise:19800},true)).quote.finalPrice,298);
     assert.equal((await call(body,true)).order_id,'g');
     const retry = {idempotencyKey:body.idempotencyKey,razorpayOrderId:'g'};
+    await assert.rejects(call(retry,false,null),/Sign in/);
+    await assert.rejects(call(retry,false,{_id:'someone-else'}),/original payment/);
     await assert.rejects(call(retry),/temporary outage/);
     assert.equal(orders.length,0);
     fail = false;
@@ -114,6 +119,7 @@ test('prepare, capture, retry after failed write, replay and COD', async () => {
     await call(cod);
     await call(cod);
     assert.equal(orders.length,2);
+    assert.ok(orders.every(order => order.userId === 'buyer'));
     assert.equal(orders[1].paymentStatus,'pending');
     assert.equal(payments.length,1);
 });
