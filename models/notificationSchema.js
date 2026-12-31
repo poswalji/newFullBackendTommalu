@@ -18,6 +18,8 @@ const notificationSchema = new mongoose.Schema({
   type: {
     type: String,
     enum: [
+      "review_created",
+      "review_replied",
       "order_created",
       "order_confirmed",
       "order_cancelled",
@@ -45,7 +47,7 @@ const notificationSchema = new mongoose.Schema({
   },
   relatedModel: {
     type: String,
-    enum: ["Order", "Payment", "Payout", "Dispute", "Store", "Subscription", null]
+    enum: ["Review", "Order", "Payment", "Payout", "Dispute", "Store", "Subscription", null]
   },
   read: {
     type: Boolean,
