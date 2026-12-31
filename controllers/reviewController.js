@@ -1,4 +1,5 @@
 const Review = require('../models/review');
+const notifyReview = require('../services/reviewNotifications');
 const Order = require('../models/orderSchema');
 const Store = require('../models/store');
 const validId = value => typeof value === 'string' && /^[0-9a-f]{24}$/i.test(value);
@@ -111,6 +112,7 @@ exports.createReview = asyncHandler(async (req, res, next) => {
     throw error;
   });
 
+  await notifyReview(review, 'review_created');
   await updateStoreRating(order.storeId);
 
   res.status(201).json({
@@ -210,7 +212,11 @@ exports.getUserReviews = asyncHandler(async (req, res, next) => {
   const userId = req.user._id;
   const {page,limit}=pagination(req.query);
   const filter={userId};
-  const {orderId}=req.query;
+  const {orderId, reviewId}=req.query;
+  if (reviewId !== undefined) {
+    if (!validId(reviewId)) return next(new AppError('Invalid review',400));
+    filter._id=reviewId;
+  }
   if (orderId !== undefined) {
     if (!validId(orderId)) return next(new AppError('Invalid order',400));
     filter.orderId=orderId;
@@ -322,15 +328,17 @@ exports.markHelpful = asyncHandler(async (req, res, next) => {
 
 // The summary covers all active ratings, regardless of the current page or filter.
 exports.getAllReviews = asyncHandler(async (req, res, next) => {
-  const { status, storeId, userId, rating, reply } = req.query;
+  const { status, storeId, userId, rating, reply, reviewId } = req.query;
   const { page, limit } = pagination(req.query);
-  if ((status !== undefined && !['active','reported','hidden','deleted'].includes(status)) ||
+  if ((reviewId !== undefined && !validId(reviewId)) ||
+      (status !== undefined && !['active','reported','hidden','deleted'].includes(status)) ||
       (storeId !== undefined && !validId(storeId)) || (userId !== undefined && !validId(userId)) ||
       (rating !== undefined && (typeof rating !== 'string' || !/^[1-5]$/.test(rating))) ||
       (reply !== undefined && !['pending','replied'].includes(reply))) {
     return next(new AppError('Invalid review filter', 400));
   }
   const filter = {};
+  if (reviewId) filter._id = reviewId;
   if (status) filter.status = status;
   if (storeId) filter.storeId = storeId;
   if (userId) filter.userId = userId;
@@ -379,13 +387,16 @@ exports.replyAsAdmin = asyncHandler(async (req, res, next) => {
     filter['adminReply.repliedAt'] = new Date(previousReplyAt);
   }
   const adminReply = { text: text.trim(), repliedAt: new Date(), repliedBy: req.user._id };
-  const result = await Review.updateOne(filter, { $set: { adminReply } }, { runValidators: true });
-  if (!result.matchedCount) {
+  const review = await Review.findOneAndUpdate(filter, { $set: { adminReply } },
+    { runValidators: true, new: true }).select('_id userId').lean();
+  if (!review) {
     if (!await Review.exists({ _id: id, status: 'active' }))
       return next(new AppError('This review is no longer available for replies', 404));
     return next(new AppError('The reply changed. Refresh to see the latest reply.', 409));
   }
   res.set('Cache-Control', 'private, no-store');
+  // Edits update the same reply without generating a second customer alert.
+  if (previousReplyAt == null) await notifyReview(review, 'review_replied');
   res.status(200).json({ success: true, data: { text: adminReply.text, repliedAt: adminReply.repliedAt } });
 });
 

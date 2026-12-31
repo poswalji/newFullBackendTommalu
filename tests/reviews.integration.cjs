@@ -14,7 +14,7 @@ test('reviews and customer order history on isolated MongoDB',async t=>{
   const Store=require('../models/store');
   const Order=pq('../models/orderSchema',{'./user':User,'./store':Store});
   const Review=require('../models/review');
-  const common={'../utils/asyncHandler':fn=>fn,'../models/orderSchema':Order,
+  const common={'../services/reviewNotifications':async()=>{},'../utils/asyncHandler':fn=>fn,'../models/orderSchema':Order,
     '../utils/appError':pq('../utils/appError',{'./logger':{warn(){},error(){}}})};
   const api=pq('../controllers/reviewController',common);
   const orders=pq('../controllers/orderController',{...common,'../models/user':User,'../models/menuItems':{},
