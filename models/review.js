@@ -103,6 +103,16 @@ const reviewSchema = new mongoose.Schema({
     maxlength: 500
   },
   
+  // Private support replies are only selected for admin and the review author.
+  adminReply: {
+    type: new mongoose.Schema({
+      text: { type: String, required: true, trim: true, maxlength: 500 },
+      repliedAt: { type: Date, required: true },
+      repliedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true }
+    }, { _id: false }),
+    select: false
+  },
+
   // Store Owner Response
   storeResponse: {
     response: {
@@ -145,6 +155,7 @@ const reviewSchema = new mongoose.Schema({
 reviewSchema.index({ storeId: 1, status: 1, createdAt: -1 });
 reviewSchema.index({ userId: 1, createdAt: -1 });
 reviewSchema.index({ storeRating: -1 });
+reviewSchema.index({ createdAt: -1, _id: -1 });
 
 // Method to check if review is editable
 reviewSchema.methods.isEditable = function() {

@@ -220,15 +220,20 @@ exports.getUserReviews = asyncHandler(async (req, res, next) => {
   
   const skip = (Number(page) - 1) * Number(limit);
   const [reviews, total] = await Promise.all([
-    Review.find(filter).select('-moderationNotes -reportedBy -helpfulUsers -moderatedBy')
+    Review.find(filter).select('+adminReply -moderationNotes -reportedBy -helpfulUsers -moderatedBy')
       .populate('storeId', 'storeName')
-      .populate('orderId', 'status finalPrice')
+      .populate('orderId', 'status finalPrice orderNumber')
+      .lean()
       .sort({ createdAt: -1, _id:-1 })
       .skip(skip)
       .limit(Number(limit)),
     Review.countDocuments(filter)
   ]);
   
+  res.set('Cache-Control', 'private, no-store');
+  for (const review of reviews) {
+    if (review.adminReply) delete review.adminReply.repliedBy;
+  }
   res.status(200).json({
     success: true,
     data: reviews,
@@ -315,37 +320,73 @@ exports.markHelpful = asyncHandler(async (req, res, next) => {
   });
 });
 
-// ✅ Admin: Get all reviews
+// The summary covers all active ratings, regardless of the current page or filter.
 exports.getAllReviews = asyncHandler(async (req, res, next) => {
-  const { status, storeId, userId, page = 1, limit = 20 } = req.query;
-  
+  const { status, storeId, userId, rating, reply } = req.query;
+  const { page, limit } = pagination(req.query);
+  if ((status !== undefined && !['active','reported','hidden','deleted'].includes(status)) ||
+      (storeId !== undefined && !validId(storeId)) || (userId !== undefined && !validId(userId)) ||
+      (rating !== undefined && (typeof rating !== 'string' || !/^[1-5]$/.test(rating))) ||
+      (reply !== undefined && !['pending','replied'].includes(reply))) {
+    return next(new AppError('Invalid review filter', 400));
+  }
   const filter = {};
   if (status) filter.status = status;
   if (storeId) filter.storeId = storeId;
   if (userId) filter.userId = userId;
-  
-  const skip = (Number(page) - 1) * Number(limit);
-  const [reviews, total] = await Promise.all([
+  if (rating) filter.storeRating = Number(rating);
+  if (reply === 'pending') {
+    filter.status = 'active';
+    filter.adminReply = null;
+  }
+  if (reply === 'replied') filter.adminReply = { $ne: null };
+
+  const [reviews, total, [stats]] = await Promise.all([
     Review.find(filter)
-      .populate('userId', 'name email')
+      .select('+adminReply -moderationNotes -moderatedBy -reportedBy -helpfulUsers')
+      .populate('userId', 'name')
       .populate('storeId', 'storeName')
-      .populate('orderId', 'status')
-      .sort({ createdAt: -1, _id:-1 })
-      .skip(skip)
-      .limit(Number(limit)),
-    Review.countDocuments(filter)
+      .populate('orderId', 'orderNumber status')
+      .sort({ createdAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+    Review.countDocuments(filter),
+    Review.aggregate([
+      { $match: { status: 'active' } },
+      { $group: { _id: null, active: { $sum: 1 }, average: { $avg: '$storeRating' },
+        pending: { $sum: { $cond: [{ $ifNull: ['$adminReply', false] }, 0, 1] } } } }
+    ])
   ]);
-  
+  res.set('Cache-Control', 'private, no-store');
   res.status(200).json({
-    success: true,
-    data: reviews,
-    total,
-    pagination: {
-      page: Number(page),
-      limit: Number(limit),
-      totalPages: Math.ceil(total / Number(limit))
-    }
+    success: true, data: reviews, total,
+    summary: { active: stats?.active || 0, average: stats?.average ?? null, pending: stats?.pending || 0 },
+    pagination: { page, limit, totalPages: Math.ceil(total / limit) }
   });
+});
+
+// Compare the displayed reply version so two admins cannot silently overwrite one another.
+exports.replyAsAdmin = asyncHandler(async (req, res, next) => {
+  const { id } = req.params;
+  const { text, previousReplyAt } = req.body || {};
+  if (!validId(id)) return next(new AppError('Invalid review', 400));
+  if (typeof text !== 'string' || !text.trim() || text.length > 500)
+    return next(new AppError('Write a reply of 1 to 500 characters', 400));
+  const filter = { _id: id, status: 'active' };
+  if (previousReplyAt == null) {
+    filter.adminReply = null;
+  } else {
+    if (typeof previousReplyAt !== 'string' || !Number.isFinite(Date.parse(previousReplyAt)))
+      return next(new AppError('Invalid reply version', 400));
+    filter['adminReply.repliedAt'] = new Date(previousReplyAt);
+  }
+  const adminReply = { text: text.trim(), repliedAt: new Date(), repliedBy: req.user._id };
+  const result = await Review.updateOne(filter, { $set: { adminReply } }, { runValidators: true });
+  if (!result.matchedCount) {
+    if (!await Review.exists({ _id: id, status: 'active' }))
+      return next(new AppError('This review is no longer available for replies', 404));
+    return next(new AppError('The reply changed. Refresh to see the latest reply.', 409));
+  }
+  res.set('Cache-Control', 'private, no-store');
+  res.status(200).json({ success: true, data: { text: adminReply.text, repliedAt: adminReply.repliedAt } });
 });
 
 // ✅ Admin: Moderate review
