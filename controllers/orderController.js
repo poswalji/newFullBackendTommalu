@@ -341,23 +341,10 @@ exports.createOrder = asyncHandler(async (req, res, next) => {
     });
 
     // Notify customer about order creation
-    const itemSummary = newOrder.items.map(item => `${item.quantity}x ${item.itemName || 'Item'}`).join(', ');
-    notificationService.createNotification({
-        userId: newOrder.userId,
-        title: 'Order Placed Successfully',
-        message: `Your order #${newOrder._id.toString().slice(-6)} (${itemSummary}) has been placed successfully`,
-        type: 'order_created',
-        relatedId: newOrder._id,
-        relatedModel: 'Order',
-        metadata: {
-            orderId: newOrder._id,
-            finalPrice: newOrder.finalPrice,
-            storeId: newOrder.storeId,
-            itemSummary
-        }
-    }).catch(err => {
-        console.error('Error creating customer notification:', err);
-    });
+    keepAlive(notificationService.createNotification({
+        userId: newOrder.userId, ...notificationService.orderAlert(newOrder),
+        type: 'order_created', relatedId: newOrder._id, relatedModel: 'Order'
+    }).catch(err => console.error('Customer notification failed:', err.message)));
 
     // ✅ Send Notification Email to Admin
     try {
@@ -866,23 +853,10 @@ exports.createOrderFromCart = asyncHandler(async (req, res, next) => {
     });
 
     // Notify customer about order creation
-    const itemSummary = newOrder.items.map(item => `${item.quantity}x ${item.itemName || 'Item'}`).join(', ');
-    notificationService.createNotification({
-        userId: newOrder.userId,
-        title: 'Order Placed Successfully',
-        message: `Your order #${newOrder._id.toString().slice(-6)} (${itemSummary}) has been placed successfully`,
-        type: 'order_created',
-        relatedId: newOrder._id,
-        relatedModel: 'Order',
-        metadata: {
-            orderId: newOrder._id,
-            finalPrice: newOrder.finalPrice,
-            storeId: newOrder.storeId,
-            itemSummary
-        }
-    }).catch(err => {
-        console.error('Error creating customer notification:', err);
-    });
+    keepAlive(notificationService.createNotification({
+        userId: newOrder.userId, ...notificationService.orderAlert(newOrder),
+        type: 'order_created', relatedId: newOrder._id, relatedModel: 'Order'
+    }).catch(err => console.error('Customer notification failed:', err.message)));
 
     // ✅ Save address to user if it's a new address (not in saved addresses)
     try {
@@ -990,20 +964,10 @@ exports.cancelOrder = asyncHandler(async (req, res, next) => {
     })));
 
     // Notify customer about cancellation
-    notificationService.createNotification({
-        userId: order.userId,
-        title: 'Order Cancelled',
-        message: `Your order #${order._id.toString().slice(-6)} has been cancelled`,
-        type: 'order_cancelled',
-        relatedId: order._id,
-        relatedModel: 'Order',
-        metadata: {
-            orderId: order._id,
-            cancellationReason
-        }
-    }).catch(err => {
-        console.error('Error notifying customer:', err);
-    });
+    keepAlive(notificationService.createNotification({
+        userId: order.userId, ...notificationService.orderAlert(order, 'Cancelled'),
+        type: 'order_cancelled', relatedId: order._id, relatedModel: 'Order'
+    }).catch(err => console.error('Customer cancellation notification failed:', err.message)));
 
     res.status(200).json({
         success: true,
@@ -1590,6 +1554,10 @@ exports.updateDeliveryOrderStatus = asyncHandler(async (req, res, next) => {
         patch.status='accepted';
     } else return next(new AppError('Invalid delivery action',400));
     doc = await require('../services/deliveryStatus')(doc.constructor,doc,patch);
+    if (modelType === 'Order' && ['OutForDelivery', 'Delivered', 'failed'].includes(doc.status)) {
+        keepAlive(notificationService.notifyCustomerOrderUpdate(doc, doc.status, {skipEmail:true})
+            .catch(err => console.warn('Delivery update notification failed:', err.message)));
+    }
 
     res.status(200).json({
         success: true,

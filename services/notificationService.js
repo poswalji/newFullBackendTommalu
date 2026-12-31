@@ -41,7 +41,7 @@ exports.createNotification = async ({
     if (!skipRealtime) {
       try {
         const userRoomId = userId?._id?.toString() || userId?.toString() || userId;
-        writeNotification(userRoomId, {
+        const eventData = {
           id: notification._id.toString(),
           title: notification.title,
           message: notification.message,
@@ -49,7 +49,12 @@ exports.createNotification = async ({
           relatedId: notification.relatedId ? notification.relatedId.toString() : null,
           read: notification.read,
           createdAt: notification.createdAt.toISOString()
-        });
+        };
+        if (metadata?.orderId && notification.userId?.role === 'customer') {
+          await emitToUser(userRoomId, 'new_notification', {...eventData, status:metadata.status || ''});
+        } else {
+          writeNotification(userRoomId, eventData);
+        }
       } catch (firebaseError) {
         console.warn('Firebase emit failed:', firebaseError.message);
       }
@@ -64,6 +69,7 @@ exports.createNotification = async ({
           notification.message,
           {
             type: notification.type || 'general',
+            ...(metadata?.orderId ? { orderId:String(metadata.orderId), status:String(metadata.status || '') } : {}),
             relatedId: notification.relatedId ? notification.relatedId.toString() : '',
             url: metadata?.url || (notification.userId?.role === "admin" ? "/admin/orders" : "/customer/orders")
           }
@@ -139,34 +145,35 @@ exports.createNotification = async ({
   }
 };
 
+exports.orderAlert = (order, status = order.status || 'Pending') => {
+  const id = String(order._id);
+  const ref = String(order.orderNumber || id.slice(-6)).toUpperCase();
+  const key = String(status).toLowerCase().replace(/[ _-]/g, '');
+  const stage = {
+    pending: 'Order received · awaiting confirmation', new: 'Order received · awaiting confirmation',
+    confirmed: 'Order confirmed', accepted: 'Order confirmed', preparing: 'Preparing your meal',
+    ready: 'Ready for pickup', outfordelivery: 'Out for delivery', pickedup: 'Out for delivery',
+    delivered: 'Order delivered', rejected: 'Order declined', cancelled: 'Order cancelled',
+    canceled: 'Order cancelled', failed: 'Delivery unsuccessful'
+  }[key] || 'Order updated';
+  const slot = String(order.metadata?.mealType || '').toLowerCase();
+  const meal = slot === 'lunch' ? 'Lunch' : slot === 'dinner' ? 'Dinner' : '';
+  const itemSummary = (order.items || []).filter(i => i.itemName || i.name)
+    .map(i => (i.quantity || 1) + ' × ' + (i.itemName || i.name)).join(', ') || order.metadata?.thaliName || '';
+  const amount = order.finalPrice != null && Number.isFinite(Number(order.finalPrice))
+    ? '₹' + Number(order.finalPrice).toLocaleString('en-IN', {maximumFractionDigits:2}) : '';
+  const summary = itemSummary.length > 78 ? itemSummary.slice(0,75) + '…' : itemSummary;
+  return {
+    title: stage + ' · #' + ref,
+    message: [meal, summary, amount].filter(Boolean).join(' · ') || 'View your order details',
+    metadata: {orderId:id, status, mealType:meal, itemSummary, finalPrice:order.finalPrice, url:'/customer/orders/' + id}
+  };
+};
+
 exports.notifyCustomerOrderUpdate = async (order, status, {skipEmail=false}={}) => {
   try {
-    const cleanStatus = (status || '').toString().toLowerCase().replace(/[\s_-]+/g, '');
-    let pushTitle = 'Order Status Updated';
-    let pushBody = `Order #${order._id.toString().slice(-6).toUpperCase()} status updated to ${status}`;
-
-    if (cleanStatus === 'confirmed' || cleanStatus === 'accepted') {
-      pushTitle = 'Order Confirmed! 🎉';
-      pushBody = `Your order #${order._id.toString().slice(-6).toUpperCase()} is confirmed and being prepared!`;
-    } else if (cleanStatus === 'preparing') {
-      pushTitle = 'Food is Being Prepared! 👨‍🍳';
-      pushBody = `Our chef is preparing your delicious meal.`;
-    } else if (cleanStatus === 'ready') {
-      pushTitle = 'Your Order is Ready! 🍽️';
-      pushBody = `Your meal is ready and will be picked up soon.`;
-    } else if (cleanStatus === 'outfordelivery') {
-      pushTitle = 'Out for Delivery! 🛵';
-      pushBody = `Your meal is on the way to your address!`;
-    } else if (cleanStatus === 'delivered') {
-      pushTitle = 'Order Delivered! 🎊';
-      pushBody = `Your order has been delivered. Enjoy your food!`;
-    } else if (cleanStatus === 'cancelled' || cleanStatus === 'rejected') {
-      pushTitle = 'Order Cancelled ❌';
-      pushBody = `Your order #${order._id.toString().slice(-6).toUpperCase()} has been cancelled.`;
-    }
-
-    const title = pushTitle;
-    const message = pushBody;
+    const {title, message, metadata} = exports.orderAlert(order, status);
+    const pushTitle = title, pushBody = message;
 
     // Ensure userId is converted to string; if guest or missing, try finding user by phone/email
     let customerUserId = order.userId?._id?.toString() || order.userId?.toString() || order.userId;
@@ -192,11 +199,7 @@ exports.notifyCustomerOrderUpdate = async (order, status, {skipEmail=false}={}) 
         type: 'order_status_updated',
         relatedId: order._id,
         relatedModel: 'Order',
-        metadata: {
-          orderId: order._id,
-          status,
-          previousStatus: order.status
-        }
+        metadata
       });
     }
 
@@ -220,7 +223,7 @@ exports.notifyCustomerOrderUpdate = async (order, status, {skipEmail=false}={}) 
           orderId: order._id?.toString() || order._id,
           type: 'order_status_update',
           status: status,
-          url: `/customer/orders`
+          url: metadata.url
         }).catch(err => console.warn('Error sending FCM push to customer:', err.message));
       }
 
@@ -470,7 +473,7 @@ exports.getUserNotifications = async (userId, { limit = 20, skip = 0, unreadOnly
     .sort({ createdAt: -1 })
     .limit(limit)
     .skip(skip)
-    .populate('relatedId')
+    .populate('relatedId', '_id')
     .lean();
 
   const total = await Notification.countDocuments(query);

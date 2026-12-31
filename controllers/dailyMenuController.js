@@ -927,7 +927,6 @@ async function finishMeal(checkout, paymentId, req, res) {
     const { customerName, customerPhone: mobileNumber, metadata, deliveryCharge, finalPrice } = draft;
     const { area, mealType: slot, thaliType, thaliName, customerEmail } = metadata;
     const quantity = metadata.plates;
-    const selectedMenuItem = { name: thaliName };
     req.body.paymentMethod = draft.paymentMethod;
     const session = await mongoose.startSession();
     let order;
@@ -1041,41 +1040,18 @@ async function finishMeal(checkout, paymentId, req, res) {
             }
 
             if (customerUserId) {
-                // In-App Notification in DB
+                const alert = notificationService.orderAlert(order);
                 await notificationService.createNotification({
                     skipPush:true, skipRealtime:true, skipEmail:true,
-                    userId: customerUserId,
-                    title: '🎉 Order Placed Successfully!',
-                    message: `Your order #${orderNumber} for ₹${Math.round(finalPrice)} has been placed successfully!`,
-                    type: 'order_created',
-                    relatedId: order._id,
-                    relatedModel: 'Order',
-                    metadata: {
-                        orderId: order._id,
-                        finalPrice: Math.round(finalPrice),
-                        mealType: slot,
-                        area: area
-                    }
+                    userId: customerUserId, ...alert,
+                    type: 'order_created', relatedId: order._id, relatedModel: 'Order'
                 }).catch(err => console.warn('Customer DB notification error:', err.message));
-
-                // Realtime DB event to customer
                 await firebase.emitToUser(customerUserId, 'order_created', {
-                    ...orderPayload,
-                    title: '🎉 Order Placed Successfully!',
-                    message: `Your order #${orderNumber} for ₹${Math.round(finalPrice)} has been placed successfully!`
+                    ...orderPayload, title: alert.title, message: alert.message, status: order.status
                 });
-
-                // FCM Web Push to customer device
-                await firebase.sendUserPushNotification(
-                    customerUserId,
-                    '🎉 Order Placed Successfully!',
-                    `Your order #${orderNumber} (${selectedMenuItem.name}) for ₹${Math.round(finalPrice)} has been placed!`,
-                    {
-                        orderId: order._id.toString(),
-                        type: 'order_created',
-                        url: '/customer/orders'
-                    }
-                ).catch(err => console.warn('Customer FCM push error:', err.message));
+                await firebase.sendUserPushNotification(customerUserId, alert.title, alert.message, {
+                    orderId: String(order._id), type: 'order_created', status: order.status, url: alert.metadata.url
+                }).catch(err => console.warn('Customer FCM push error:', err.message));
             }
 
             // 2. NOTIFY ADMIN
@@ -1242,6 +1218,9 @@ exports.confirmOrder = catchAsync(async (req, res, next) => {
     await order.save();
 
     // Send Confirmation Email & Push Notification to Customer
+    keepAlive(notificationService.notifyCustomerOrderUpdate(order, 'Confirmed',{skipEmail:true}).catch(err => {
+        console.error('Error sending confirmation push notification to customer:', err.message);
+    }));
     try {
         let customerEmail = order.metadata?.customerEmail;
         let customerName = order.metadata?.customerName || 'Customer';
@@ -1265,10 +1244,7 @@ exports.confirmOrder = catchAsync(async (req, res, next) => {
                 .catch(err => console.error('Failed to send confirmation email:', err.message)));
         }
 
-        // Notify customer on phone (FCM) and web (Firebase RTDB)
-        keepAlive(notificationService.notifyCustomerOrderUpdate(order, 'Confirmed',{skipEmail:true}).catch(err => {
-            console.error('Error sending confirmation push notification to customer:', err.message);
-        }));
+
     } catch (emailErr) {
         console.error('Failed in customer notification block on order confirmation:', emailErr.message);
     }
@@ -1529,6 +1505,9 @@ exports.updateOrderStatus = catchAsync(async (req, res, next) => {
     const normalizedStatus = status.toUpperCase();
 
     // ✅ Send Status Update Email & Push Notification to Customer
+    keepAlive(notificationService.notifyCustomerOrderUpdate(order, status,{skipEmail:true}).catch(err => {
+        console.error('Error sending order update push notification to customer:', err.message);
+    }));
     try {
         let customerEmail = order.metadata?.customerEmail;
         let customerName = source === 'new' ? (order.metadata?.customerName || 'Customer') : (order.customerName || 'Customer');
@@ -1562,9 +1541,7 @@ exports.updateOrderStatus = catchAsync(async (req, res, next) => {
         }
 
         // Send Push Notification (FCM) & RTDB Notification to customer
-        keepAlive(notificationService.notifyCustomerOrderUpdate(order, status,{skipEmail:true}).catch(err => {
-            console.error('Error sending order update push notification to customer:', err.message);
-        }));
+
     } catch (emailErr) {
         console.error('Failed to send status update email or notification:', emailErr.message);
     }
