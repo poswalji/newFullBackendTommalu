@@ -78,4 +78,33 @@ test('reviews and customer order history on isolated MongoDB',async t=>{
     await Review.updateOne({_id:params.id},{$set:{editableUntil:new Date(0)}});
     await assert.rejects(call(api.updateReview,{params,body:{storeRating:1}}));
   });
+  await t.test('homepage verifies ownership and meal, averages every score and limits public text',async()=>{
+    const read=async()=> (await call(api.getHomepageReviews)).data;
+    assert.deepEqual(await read(),{average:null,count:0,reviews:[]});
+    const add=async(rating,comment,opts={})=>{
+      const orderId=id(),userId=opts.userId || id();
+      await Order.collection.insertOne({...base,_id:orderId,userId,metadata:{isHomemade:true},...opts.order});
+      await Review.create({orderId,userId,storeId:store._id,storeRating:rating,storeComment:comment,...opts.review});
+    };
+    await add(5,'Not delivered',{order:{status:'Pending'}});
+    await add(5,'Wrong customer',{order:{userId:id()}});
+    await add(5,'Wrong kitchen',{order:{storeId:id()}});
+    await add(5,'Hidden',{review:{status:'hidden'}});
+    await add(5,'Flagged',{review:{reportedBy:[{userId:id()}]}});
+    assert.equal((await read()).count,0);
+    await add(4,'Call 98765 12345');
+    await add(3,'');
+    await add(1,'Cold',{userId:user._id});
+    await add(2,'Late',{userId:user._id});
+    const first=await read();
+    assert.equal(first.average,2.5);
+    assert.equal(first.count,4);
+    assert.deepEqual(first.reviews,[{rating:2,comment:'Late'}]);
+    for(let i=0;i<5;i++) await add(5,'Meal '+i);
+    const result=await read();
+    assert.equal(result.count,9);
+    assert.equal(result.average,3.9);
+    assert.equal(result.reviews.length,4);
+    assert.deepEqual(result.reviews[0],{rating:5,comment:'Meal 4'});
+  });
 });

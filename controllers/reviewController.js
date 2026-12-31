@@ -353,3 +353,52 @@ async function updateStoreRating(storeId) {
     totalReviews: ratingData.totalReviews
   });
 }
+
+// Keep the summary and cards on the same verified population. Never expose
+// customer profiles, order identifiers, item comments or delivery notes here.
+exports.getHomepageReviews = asyncHandler(async (req, res) => {
+  const [result] = await Review.aggregate([
+    { $match: {
+      status: 'active', storeRating: { $in: [1, 2, 3, 4, 5] },
+      userId: { $type: 'objectId' }, storeId: { $type: 'objectId' },
+      'reportedBy.0': { $exists: false }
+    } },
+    { $lookup: {
+      from: Order.collection.name, localField: 'orderId', foreignField: '_id',
+      as: 'order'
+    } },
+    { $unwind: '$order' },
+    { $match: {
+      'order.status': { $in: ['Delivered','delivered'] },
+      'order.metadata.isHomemade': true,
+      'order.metadata.isTest': { $ne: true },
+      'order.isTest': { $ne: true },
+      $expr: { $and: [
+        { $eq: ['$order.userId', '$userId'] },
+        { $eq: ['$order.storeId', '$storeId'] }
+      ] }
+    } },
+    { $project: { userId: 1, createdAt: 1, storeRating: 1, storeComment: 1 } },
+    { $facet: {
+      summary: [{ $group: { _id: null, average: { $avg: '$storeRating' }, count: { $sum: 1 } } }],
+      reviews: [
+        // Omit blank text and likely contact details, links and test messages.
+        { $match: { storeComment: {
+          $type: 'string', $regex: /\S/,
+          $not: /@|https?:|www\.|(?:\d[\s.()+-]*){6}|\b(?:test|testing|dummy|fixture)\b/i
+        } } },
+        { $sort: { createdAt: -1, _id: -1 } },
+        { $group: { _id: '$userId', latest: { $first: '$$ROOT' } } },
+        { $sort: { 'latest.createdAt': -1, 'latest._id': -1 } },
+        { $limit: 4 },
+        { $project: { _id: 0, rating: '$latest.storeRating', comment: '$latest.storeComment' } }
+      ]
+    } }
+  ]);
+  const summary = result.summary[0];
+  res.status(200).json({ success: true, data: {
+    average: summary ? Math.round(summary.average * 10) / 10 : null,
+    count: summary?.count || 0,
+    reviews: result.reviews
+  } });
+});
