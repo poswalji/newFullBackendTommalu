@@ -760,6 +760,7 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
     const { customerName, mobileNumber, area, customAddress, quantity, slot, locationLink } = req.body;
     const promoCode = typeof req.body.promoCode === 'string' ? req.body.promoCode.trim().toUpperCase() : '';
     // Basic Validation
+    require('../services/phoneAuth').requireVerifiedCheckout(req.user, mobileNumber);
     if (!customerName || !mobileNumber || !area || !quantity || !slot) {
         return next(new AppError('All fields are required', 400));
     }

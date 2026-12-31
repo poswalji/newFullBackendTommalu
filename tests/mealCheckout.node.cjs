@@ -76,6 +76,7 @@ test('prepare, capture, retry after failed write, replay and COD', async () => {
     }};
     const lookup = {findOne:async()=>({_id:'food'})};
     const mocks = {
+        '../services/phoneAuth':{requireVerifiedCheckout:()=>{}},
         '../services/orderReceipt':{schedule:()=>{} },
         '../services/mealDisplay':require('../services/mealDisplay'),
         '../services/deliveryRouting':{routeOrder:async()=>({area:'Test',assignedTo:null})},

@@ -68,6 +68,9 @@ router.post('/register', authController.registerUser);
  *       200:
  *         description: Logged in successfully
  */
+router.get('/phone/config', authController.phoneConfig);
+router.post('/phone/login', authController.phoneLogin);
+router.post('/phone/link', protect, authController.phoneLogin);
 router.post('/login', authController.loginUser); //  Add login route
 
 /**
