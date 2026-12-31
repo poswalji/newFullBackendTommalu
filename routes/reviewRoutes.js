@@ -22,6 +22,7 @@ router.post('/:id/response', restrictTo('storeOwner'), reviewController.addStore
 
 // Admin routes
 router.get('/admin/all', restrictTo('admin'), reviewController.getAllReviews);
+router.put('/admin/:id/reply', restrictTo('admin'), reviewController.replyAsAdmin);
 router.patch('/admin/:id/moderate', restrictTo('admin'), reviewController.moderateReview);
 
 module.exports = router;
