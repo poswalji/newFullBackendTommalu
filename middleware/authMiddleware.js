@@ -22,7 +22,7 @@ exports.protect = asyncHandler(async (req, res, next) => {
 
         // 3) Check if user still exists
         const currentUser = await User.findById(decoded.id);
-        if (!currentUser) {
+        if (!currentUser || currentUser.role==='storeOwner' || currentUser.status==='suspended') {
             return next(new AppError('The user belonging to this token no longer exists.', 401));
         }
 
@@ -45,7 +45,7 @@ exports.isLoggedIn = asyncHandler(async (req, res, next) => {
         try {
             const decoded = jwt.verify(token, process.env.JWT_SECRET);
             const currentUser = await User.findById(decoded.id);
-            if (currentUser) {
+            if (currentUser && currentUser.role!=='storeOwner' && currentUser.status!=='suspended') {
                 req.user = currentUser;
             }
         } catch (err) {
