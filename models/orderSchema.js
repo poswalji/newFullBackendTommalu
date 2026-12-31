@@ -58,6 +58,7 @@ const OrderSchema = new mongoose.Schema({
   storeId: { type: mongoose.Schema.Types.ObjectId, ref: "Store", required: false },
   orderTime: { type: Date, default: Date.now },
   deliveredTime: { type: Date },
+  reviewPromptDismissedAt: { type: Date, select: false },
 
   deliveryAddress: {
     label: { type: String, enum: ["Home", "Work", "Other"], default: "Home" },
@@ -204,6 +205,7 @@ OrderSchema.index({ 'receiptMail.due': 1 }, { sparse: true });
 OrderSchema.index({ source: 1, createdAt: -1 });
 OrderSchema.index({ createdAt:-1 });
 OrderSchema.index({userId:1,createdAt:-1,_id:-1});
+OrderSchema.index({userId:1,deliveredTime:-1,_id:-1});
 OrderSchema.index({ area: 1, assignedTo: 1 });
 OrderSchema.index({ assignedTo: 1, createdAt: -1 });
 

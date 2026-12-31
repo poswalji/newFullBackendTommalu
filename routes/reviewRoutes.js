@@ -9,6 +9,8 @@ router.get('/store/:storeId', reviewController.getStoreReviews);
 
 // Customer routes
 router.use(protect);
+router.get('/customer/prompt', restrictTo('customer'), reviewController.getReviewPrompt);
+router.post('/customer/prompt/:orderId/dismiss', restrictTo('customer'), reviewController.dismissReviewPrompt);
 router.post('/', reviewController.createReview);
 router.get('/customer/my-reviews', reviewController.getUserReviews);
 router.patch('/:id', reviewController.updateReview);

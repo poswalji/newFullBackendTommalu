@@ -28,6 +28,38 @@ function checkedItems(order, rows) {
 const asyncHandler = require('../utils/asyncHandler');
 const AppError = require('../utils/appError');
 
+// Only prompt for the latest delivery. Never work through a backlog after a skip.
+function recentDelivery(userId) {
+  const now = Date.now();
+  return {
+    userId, storeId: { $ne: null }, status: { $in: ['Delivered', 'delivered'] },
+    deliveredTime: { $gte: new Date(now - 24 * 60 * 60 * 1000), $lte: new Date(now) },
+    'metadata.isTest': { $ne: true }, isTest: { $ne: true }
+  };
+}
+
+exports.getReviewPrompt = asyncHandler(async (req, res) => {
+  const order = await Order.findOne(recentDelivery(req.user._id))
+    .sort({ deliveredTime: -1, _id: -1 })
+    .select('orderNumber +reviewPromptDismissedAt').lean();
+  const eligible = order && !order.reviewPromptDismissedAt &&
+    !(await Review.exists({ orderId: order._id }));
+  res.set('Cache-Control', 'private, no-store');
+  res.status(200).json({ success: true, data: eligible
+    ? { orderId: order._id, orderNumber: order.orderNumber }
+    : null });
+});
+
+exports.dismissReviewPrompt = asyncHandler(async (req, res, next) => {
+  const { orderId } = req.params;
+  if (!validId(orderId)) return next(new AppError('Invalid order', 400));
+  // Skip affects only the prompt. Reviews from My Orders remain available.
+  await Order.updateOne({
+    _id: orderId, ...recentDelivery(req.user._id), reviewPromptDismissedAt: null
+  }, { $set: { reviewPromptDismissedAt: new Date() } }, { timestamps: false });
+  res.status(200).json({ success: true });
+});
+
 // ✅ Create review (customer only)
 exports.createReview = asyncHandler(async (req, res, next) => {
   const userId = req.user._id;
@@ -59,6 +91,10 @@ exports.createReview = asyncHandler(async (req, res, next) => {
     return next(new AppError('Ratings must be between 1 and 5', 400));
   }
   
+  if (storeComment != null && (typeof storeComment !== 'string' || storeComment.length > 1000)) {
+    return next(new AppError('Comment must be at most 1000 characters', 400));
+  }
+
   // Create review
   if (!order.storeId) return next(new AppError('Order has no store',400));
   const review = await Review.create({

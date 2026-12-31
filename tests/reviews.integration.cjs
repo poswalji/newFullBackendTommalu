@@ -30,7 +30,7 @@ test('reviews and customer order history on isolated MongoDB',async t=>{
     {...base,_id:new mongoose.Types.ObjectId(other),status:'Pending',createdAt:new Date(2000)},
     {...base,_id:id(),userId:id()}]);
   const call=async(fn,params={})=>{
-    const res={status(){return this},json(x){this.data=JSON.parse(JSON.stringify(x))}};
+    const res={set(){return this},status(){return this},json(x){this.data=JSON.parse(JSON.stringify(x))}};
     await fn({user,query:{},...params},res,e=>{throw e});
     return res.data;
   };
@@ -77,6 +77,39 @@ test('reviews and customer order history on isolated MongoDB',async t=>{
     assert.equal((await Store.findById(store._id).lean()).rating,5);
     await Review.updateOne({_id:params.id},{$set:{editableUntil:new Date(0)}});
     await assert.rejects(call(api.updateReview,{params,body:{storeRating:1}}));
+  });
+  await t.test('only the latest recent delivery prompts, skip is private and manual review stays available',async()=>{
+    const read=async()=> (await call(api.getReviewPrompt)).data;
+    const now=Date.now();
+    const add=async(overrides={})=>{
+      const _id=id();
+      await Order.collection.insertOne({...base,_id,deliveredTime:new Date(now-1000),...overrides});
+      return String(_id);
+    };
+    await add({userId:id()});
+    await add({status:'Pending'});
+    await add({status:'Cancelled'});
+    await add({storeId:null});
+    await add({metadata:{isTest:true}});
+    await add({deliveredTime:new Date(now-25*3600000)});
+    assert.equal(await read(),null);
+    await add({deliveredTime:new Date(now-20000)});
+    const latest=await add({orderNumber:'TM-42',status:'delivered'});
+    const params={orderId:latest};
+    await call(api.dismissReviewPrompt,{params,user:{_id:id()}});
+    assert.deepEqual(await read(),{orderId:latest,orderNumber:'TM-42'});
+    await call(api.dismissReviewPrompt,{params});
+    await call(api.dismissReviewPrompt,{params});
+    assert.equal(await read(),null);
+    const manual={orderId:latest,storeRating:3};
+    await call(api.createReview,{body:manual});
+    const next=await add({deliveredTime:new Date(now)});
+    assert.equal((await read()).orderId,next);
+    const quick={orderId:next,storeRating:4,storeComment:' Nice meal '};
+    for (const invalid of [{storeRating:0},{storeRating:6},{storeComment:'X'.repeat(1001)}])
+      await assert.rejects(call(api.createReview,{body:{...quick,...invalid}}),{statusCode:400});
+    assert.equal((await call(api.createReview,{body:quick})).data.storeComment,'Nice meal');
+    assert.equal(await read(),null);
   });
   await t.test('homepage verifies ownership and meal, averages every score and limits public text',async()=>{
     const read=async()=> (await call(api.getHomepageReviews)).data;
