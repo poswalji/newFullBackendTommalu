@@ -506,9 +506,9 @@ exports.updateOrderStatus = asyncHandler(async (req, res, next) => {
 
     // ✅ Send real-time notifications via Firebase Realtime Database
     // Notify customer about status update
-    notificationService.notifyCustomerOrderUpdate(updatedOrder, status).catch(err => {
+    keepAlive(notificationService.notifyCustomerOrderUpdate(updatedOrder, status,{skipEmail:!!updatedOrder.userId?.email}).catch(err => {
         console.error('Error notifying customer:', err);
-    });
+    }));
 
     // Notify admin about status update (for all statuses)
     try {
@@ -1211,9 +1211,9 @@ exports.updateOrderStatusAdmin = asyncHandler(async (req, res, next) => {
 
     // ✅ Send real-time notifications via Firebase Realtime Database
     // Notify customer about status update
-    notificationService.notifyCustomerOrderUpdate(updated, status).catch(err => {
+    keepAlive(notificationService.notifyCustomerOrderUpdate(updated, status).catch(err => {
         console.error('Error notifying customer:', err);
-    });
+    }));
 
     // Special handling: Notify admin as delivery boy when order is OutForDelivery
     if (status === 'OutForDelivery') {
@@ -1645,3 +1645,6 @@ exports.addManualWhatsAppOrder = asyncHandler(async (req, res, next) => {
         data: newOrder
     });
 });
+function keepAlive(task) {
+    try { require('@vercel/functions').waitUntil(task); } catch { /* Standard Node server */ }
+}
