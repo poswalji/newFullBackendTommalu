@@ -4,6 +4,7 @@ const reviewController = require('../controllers/reviewController');
 const { protect, restrictTo } = require('../middleware/authMiddleware');
 
 // Public routes (for viewing reviews)
+router.get('/homepage', reviewController.getHomepageReviews);
 router.get('/store/:storeId', reviewController.getStoreReviews);
 
 // Customer routes
