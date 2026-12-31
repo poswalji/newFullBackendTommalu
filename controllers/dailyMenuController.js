@@ -1693,134 +1693,50 @@ exports.getAnalytics = catchAsync(async (req, res, next) => {
 // ==========================================
 // Admin: Create Manual / WhatsApp Order (Quick POS)
 // ==========================================
-exports.createManualOrder = catchAsync(async (req, res, next) => {
-    const {
-        customerName,
-        customerPhone,
-        mobileNumber,
-        deliveryAddress,
-        items,
-        mealType,
-        deliveryCharge = 0,
-        discount = 0,
-        paymentMethod = 'whatsapp_upi',
-        paymentStatus = 'paid',
-        status = 'Confirmed',
-        notes
-    } = req.body;
-
-    const name = (customerName || '').trim();
-    const phone = (customerPhone || mobileNumber || '').trim();
-
-    if (!name) {
-        return next(new AppError('Customer name is required', 400));
+const manual = require('../services/manualOrders');
+async function customerByPhone(phone) {
+    const matches = await User.find({role:'customer',status:{$ne:'suspended'},
+        phone:{$in:[phone,'+91'+phone,'91'+phone,'0'+phone]}})
+        .select('_id name addresses').limit(2).lean();
+    return matches.length===1 ? matches[0] : null;
+}
+exports.manualOptions = catchAsync(async (req,res)=>{
+    const date=getTodayDateString();
+    const [menu,areas]=await Promise.all([dailyMenu(date),
+        require('../models/area').find({isActive:true}).select('displayName name').lean()]);
+    res.set('Cache-Control','no-store').json({success:true,data:{date,
+        slot:getIndianTime().getHours()<16?'lunch':'dinner',
+        lunch:manual.options(menu,'lunch'),dinner:manual.options(menu,'dinner'),
+        areas:areas.map(a=>a.displayName||a.name)}});
+});
+exports.manualCustomer = catchAsync(async (req,res)=>{
+    const phone=manual.phoneNumber(req.body.phone);
+    const [user,last]=await Promise.all([customerByPhone(phone),
+        Order.findOne({customerPhone:phone,status:{$nin:['Cancelled','cancelled','Rejected','payment_failed']}})
+            .sort({createdAt:-1}).select('deliveryAddress customerName area userId').lean()]);
+    const saved=user?.addresses?.find(a=>a.isDefault)||user?.addresses?.[0];
+    const recent=last && (!user || !last.userId || String(last.userId)===String(user._id)) ? last : null;
+    const address=recent?.deliveryAddress||saved;
+    res.set('Cache-Control','no-store').json({success:true,data:{
+        name:user?.name||recent?.customerName||'',street:address?.street||'',area:recent?.area||'',
+        city:address?.city||'',pincode:address?.pincode||''}});
+});
+exports.createManualOrder = catchAsync(async (req,res)=>{
+    const date=getTodayDateString();
+    const menu=await dailyMenu(date);
+    const draft=manual.prepare(req.body,menu,await ensureReferences());
+    const routing=require('../services/deliveryRouting');
+    const [user,route]=await Promise.all([customerByPhone(draft.customerPhone),
+        routing.routeOrder(draft.deliveryAddress,draft.timeSlot,draft.area)]);
+    Object.assign(draft,route);
+    if (route.assignedTo) draft.assignedAt=new Date();
+    if (user && user.name.trim().toLowerCase()===draft.customerName.toLowerCase()) draft.userId=user._id;
+    draft.metadata.area=route.area;
+    draft.metadata.createdBy=req.user._id;
+    const {order,replayed}=await manual.saveOnce(Order,draft,routing.dayRange(date));
+    if (!replayed && order.userId) {
+        keepAlive(notificationService.notifyCustomerOrderUpdate(order,'Confirmed',{skipEmail:true})
+            .catch(err=>console.error('Manual confirmation failed',err.message)));
     }
-    if (!phone) {
-        return next(new AppError('Customer phone number is required', 400));
-    }
-    if (!deliveryAddress || !deliveryAddress.street) {
-        return next(new AppError('Delivery street address is required', 400));
-    }
-    if (!items || !Array.isArray(items) || items.length === 0) {
-        return next(new AppError('At least one meal item is required', 400));
-    }
-
-    const { store, regularItem, desiItem, paneerItem } = await ensureReferences();
-
-    // Clean mobile number (last 10 digits)
-    const cleanMobile = phone.replace(/\D/g, '').slice(-10);
-    let matchedUserId = null;
-    if (cleanMobile.length === 10) {
-        const existingUser = await User.findOne({
-            $or: [
-                { mobileNumber: cleanMobile },
-                { mobileNumber: `+91${cleanMobile}` },
-                { phone: cleanMobile },
-                { phone: `+91${cleanMobile}` }
-            ]
-        });
-        if (existingUser) matchedUserId = existingUser._id;
-    }
-
-    // Determine current slot (Lunch if before 4 PM, Dinner if 4 PM or later)
-    const indianHour = getIndianTime().getHours();
-    const resolvedMealType = mealType || (indianHour < 16 ? 'lunch' : 'dinner');
-
-    // Build items array with valid menuItemIds
-    const processedItems = items.map(it => {
-        let menuItemId = regularItem._id;
-        const lowerName = (it.itemName || '').toLowerCase();
-        if (lowerName.includes('desi')) menuItemId = desiItem._id;
-        else if (lowerName.includes('paneer')) menuItemId = paneerItem._id;
-
-        return {
-            menuItemId,
-            itemName: it.itemName || 'Regular Thali',
-            quantity: Math.max(1, Number(it.quantity) || 1),
-            itemPrice: Number(it.itemPrice) || 99
-        };
-    });
-
-    const subtotal = processedItems.reduce((sum, it) => sum + (it.itemPrice * it.quantity), 0);
-    const delCharge = Math.max(0, Number(deliveryCharge) || 0);
-    const disc = Math.min(subtotal + delCharge, Math.max(0, Number(discount) || 0));
-    const finalPrice = Math.max(0, subtotal + delCharge - disc);
-
-    // Generate unique order number (WA-XXXXXX)
-    const randomSuffix = Math.random().toString(36).substring(2, 8).toUpperCase();
-    const orderNumber = `WA-${randomSuffix}`;
-
-    const newOrder = await Order.create({
-        userId: matchedUserId,
-        storeId: store._id,
-        customerName: name,
-        customerPhone: cleanMobile,
-        orderNumber,
-        notes: notes ? notes.trim() : 'Manual WhatsApp / Offline Order',
-        deliveryAddress: {
-            label: 'Home',
-            street: deliveryAddress.street.trim(),
-            city: deliveryAddress.city ? deliveryAddress.city.trim() : 'Jaipur',
-            state: deliveryAddress.state || 'Rajasthan',
-            pincode: deliveryAddress.pincode ? String(deliveryAddress.pincode).trim() : '302001',
-            country: 'India',
-            locationLink: deliveryAddress.landmark ? `Landmark: ${deliveryAddress.landmark.trim()}` : ''
-        },
-        ...await require('../services/deliveryRouting').routeOrder(deliveryAddress,resolvedMealType,deliveryAddress.area),
-        items: processedItems,
-        deliveryCharge: delCharge,
-        discount: disc,
-        finalPrice,
-        status: status || 'Confirmed',
-        source: 'whatsapp_manual',
-        timeSlot: resolvedMealType,
-        paymentMethod: paymentMethod === 'cash_on_delivery' ? 'cash_on_delivery' : (paymentMethod || 'whatsapp_upi'),
-        paymentStatus: paymentStatus || 'paid',
-        metadata: {
-            customerName: name,
-            customerPhone: cleanMobile,
-            orderSource: 'whatsapp_manual',
-            mealType: resolvedMealType,
-            paymentMode: paymentMethod,
-            paymentStatus: paymentStatus,
-            adminNotes: notes ? notes.trim() : 'Quick WhatsApp Order',
-            orderedItems: processedItems.map(it => `${it.quantity}x ${it.itemName}`).join(', ')
-        }
-    });
-
-    try {
-        if (notificationService && typeof notificationService.notifyNewOrder === 'function') {
-            notificationService.notifyNewOrder(newOrder).catch(() => { });
-        }
-    } catch (e) {
-        // Safe fail
-    }
-
-    const formattedOrder = normalizeNewOrder(newOrder);
-
-    res.status(201).json({
-        success: true,
-        message: 'WhatsApp / Offline order created successfully',
-        data: formattedOrder
-    });
+    res.status(replayed?200:201).json({success:true,replayed,data:normalizeNewOrder(order)});
 });
