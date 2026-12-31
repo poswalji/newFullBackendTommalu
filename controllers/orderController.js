@@ -1277,7 +1277,7 @@ exports.getDeliveryOrders = asyncHandler(async (req, res, next) => {
         DailyDelivery.find({
             assignedTo: deliveryBoyId,
             status: {$ne:"skipped"}, dateString: todayIstString
-        }).populate('subscriptionId','customerName mobileNumber deliveryAddress planName deliverySequence').sort({ createdAt: -1 }).lean()
+        }).populate('subscriptionId','customerName mobileNumber deliveryAddress planName deliverySequence quantity rotiPreference').sort({ createdAt: -1 }).lean()
     ]);
 
     const formattedList = [];
@@ -1285,24 +1285,29 @@ exports.getDeliveryOrders = asyncHandler(async (req, res, next) => {
     // Format new Orders
     orders.forEach(order => {
         const isHomemade = order.metadata?.isHomemade === true;
-        const isManual = order.source === 'whatsapp_manual';
+
 
         formattedList.push({
             id: order._id.toString(),
             orderId: order._id.toString(),
             orderNumber: order.orderNumber || `ORD-${order._id.toString().slice(-6).toUpperCase()}`,
             deliveryType: 'daily',
-            customerName: isManual ? order.metadata?.customerName : (isHomemade ? order.metadata?.customerName : (order.userId?.name || 'Customer')),
-            phone: isManual ? order.metadata?.customerPhone : (isHomemade ? order.metadata?.customerPhone : (order.userId?.phone || '')),
+            customerName: order.metadata?.customerName || order.customerName || order.userId?.name || 'Customer',
+            phone: order.metadata?.customerPhone || order.customerPhone || order.userId?.phone || '',
             address: order.deliveryAddress,
-            items: order.items || [],
-            timeSlot: (order.timeSlot || order.metadata?.mealType || 'lunch').toLowerCase(),
+            items: order.items?.length ? order.items : [{
+                itemName:order.metadata?.thaliName || 'Thali', quantity:order.metadata?.plates || 1
+            }],
+            paymentStatus: order.paymentStatus,
+            failureReason: order.failureReason,
+            deliveredAt: order.deliveredTime,
+            timeSlot: (order.metadata?.mealType || order.timeSlot || 'any').toLowerCase(),
             paymentMethod: order.paymentMethod || 'cash_on_delivery',
             status: order.status,
             assignedTo: order.assignedTo,
             area: order.area && !['other','Area Not Assigned'].includes(order.area) ? order.area : (order.metadata?.area || order.deliveryAddress?.city || 'Home Delivery'),
             createdAt: order.createdAt,
-            specialInstructions: isHomemade ? (order.metadata?.specialInstructions || order.notes || order.metadata?.orderedItems || '') : (order.specialInstructions || order.notes || ''),
+            specialInstructions: isHomemade ? (order.metadata?.specialInstructions || order.notes || '') : (order.specialInstructions || order.notes || ''),
             source: order.source || 'website',
             isSubscription: false,
             deliverySequence: order.deliverySequence || 0,
@@ -1324,7 +1329,10 @@ exports.getDeliveryOrders = asyncHandler(async (req, res, next) => {
             phone: lo.mobileNumber || (lo.userId?.phone || ''),
             address: lo.deliveryAddress,
             items: [{ itemName: lo.foodName || 'Homemade Thali', quantity: lo.quantity || 1 }],
-            timeSlot: lo.preferredDeliverySlot === 'evening' ? 'dinner' : 'lunch',
+            timeSlot: ['evening','dinner'].includes(String(lo.preferredDeliverySlot).toLowerCase()) ? 'dinner' : 'lunch',
+            paymentStatus: lo.paymentStatus,
+            failureReason: lo.failureReason,
+            deliveredAt: lo.deliveredAt,
             paymentMethod: lo.paymentMethod || 'cash_on_delivery',
             status: lo.status,
             assignedTo: lo.assignedTo,
@@ -1349,9 +1357,14 @@ exports.getDeliveryOrders = asyncHandler(async (req, res, next) => {
             orderId: t._id.toString(),
             orderNumber: `TIF-${t._id.toString().slice(-6).toUpperCase()}`,
             deliveryType: 'tiffin',
+            quantity: t.quantity || sub.quantity || 1,
+            planName: t.planName || sub.planName || 'Tiffin',
+            rotiPreference: t.rotiPreference || sub.rotiPreference || 'Standard',
+            failureReason: t.failureReason,
+            deliveredAt: t.deliveredAt,
             customerName: t.customerName || sub.customerName || 'Subscriber',
             phone: t.mobileNumber || sub.mobileNumber || '',
-            address: t.deliveryAddress || sub.deliveryAddress,
+            address: t.deliveryAddress?.street ? t.deliveryAddress : sub.deliveryAddress || t.deliveryAddress,
             items: t.menuItems?.length ? t.menuItems.map(m => ({ itemName: m.name, quantity: m.quantity })) : [
                 { itemName: `${t.planName || sub.planName || 'Tiffin Thali'} (${(t.slot || 'lunch').toUpperCase()})`, quantity: t.quantity || 1 }
             ],
@@ -1484,7 +1497,7 @@ exports.getDeliveryOrders = asyncHandler(async (req, res, next) => {
             totalDailyOrders++;
         }
 
-        const isCOD = item.paymentMethod === 'cash_on_delivery';
+        const isCOD = item.paymentMethod === 'cash_on_delivery' && item.collectionAmount > 0;
         const st = (item.status || '').toLowerCase();
         const isDelivered = st === 'delivered';
         const isFailedOrCancelled = st === 'failed' || require('../services/deliveryRouting').closed(st);
@@ -1494,7 +1507,7 @@ exports.getDeliveryOrders = asyncHandler(async (req, res, next) => {
             if (isDelivered) {
                 cashCollected += amount;
                 codDeliveredCount++;
-            } else if (!isFailedOrCancelled) {
+            } else if (!isFailedOrCancelled && !['paid','received','failed','refunded'].includes(item.paymentStatus)) {
                 cashPending += amount;
                 codPendingCount++;
             }
