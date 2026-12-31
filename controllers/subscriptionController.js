@@ -678,108 +678,134 @@ exports.rejectPauseRequest = catchAsync(async (req, res, next) => {
 // ==========================================
 // 6. Admin: Create Manual / WhatsApp Subscription
 // ==========================================
-exports.createManualSubscription = catchAsync(async (req, res, next) => {
-    const {
-        customerName,
-        mobileNumber,
-        deliveryAddress,
-        planId,
-        planName,
-        price,
-        planType,
-        duration = 30,
-        startDate,
-        quantity = 1,
-        rotiPreference = 'Standard',
-        paymentMethod = 'whatsapp_upi',
-        paymentStatus = 'paid',
-        adminNotes
-    } = req.body;
+const { phoneNumber } = require('../services/manualOrders');
+const { createHash } = require('node:crypto');
+const digest = input => createHash('sha256').update(JSON.stringify(input)).digest('hex');
+const activePlan = p => p.isActive && (!p.endDate || day(p.endDate)>=today());
 
-    if (!customerName || !customerName.trim()) {
-        return next(new AppError('Customer name is required', 400));
-    }
-    if (!mobileNumber || !mobileNumber.trim()) {
-        return next(new AppError('Customer mobile number is required', 400));
-    }
-    if (!deliveryAddress || !deliveryAddress.street) {
-        return next(new AppError('Delivery address street is required', 400));
-    }
-    if (!planType || !['lunch', 'dinner', 'both'].includes(planType)) {
-        return next(new AppError('Plan type must be lunch, dinner, or both', 400));
-    }
-
-    if (startDate) calendar(startDate);
-    if (mobileNumber.replace(/\D/g,'').slice(-10).length!==10) throw new AppError('Check mobile number',400);
-    if (!Number.isSafeInteger(Number(quantity)) || Number(quantity)<1) throw new AppError('Invalid quantity',400);
-    const dur = Number(duration);
-    if (!Number.isInteger(dur) || dur < 1 || dur > 365) return next(new AppError('Invalid duration',400));
-    const plans = await SubscriptionPlan.find({ planType, isActive:true });
-    let plan = plans.find(p => (!planId || String(p._id) === String(planId)) && p.duration === dur);
-    let resolvedPrice = Number(price) || (plan?.price || 0) * Math.max(1,Number(quantity)||1);
-    if (!Number.isFinite(resolvedPrice) || resolvedPrice <= 0)
-        return next(new AppError('Enter the agreed subscription price',400));
-    const resolvedPlanTitle = planName || plan?.title || (planType + ' ' + dur + ' days');
-    if (!plan) plan = await SubscriptionPlan.create({ planType, duration:dur, title:resolvedPlanTitle,
-        isActive:false, price:resolvedPrice / Math.max(1,Number(quantity)||1) });
-    const resolvedPlanId = plan._id;
-    const {startDate:start,endDate:end} = period(dur,null,startDate || today());
-    let matchedUserId = null;
-    const cleanMobile = mobileNumber.replace(/\D/g, '').slice(-10);
-    if (cleanMobile.length === 10) {
-        const existingUser = await User.findOne({
-            $or: [
-                { mobileNumber: cleanMobile },
-                { mobileNumber: `+91${cleanMobile}` },
-                { phone: cleanMobile },
-                { phone: `+91${cleanMobile}` }
-            ]
-        });
-        if (existingUser) matchedUserId = existingUser._id;
-    }
-
-    const notesSummary = [
-        adminNotes ? adminNotes.trim() : 'Added manually (WhatsApp / Offline Customer)',
-        paymentMethod ? `[Payment: ${paymentMethod.toUpperCase()}]` : null,
-        paymentStatus ? `[Status: ${paymentStatus.toUpperCase()}]` : null
-    ].filter(Boolean).join(' | ');
-
-    const newSubscription = await Subscription.create({
-        userId: matchedUserId, paymentStatus, paymentMethod,
-        customerName: customerName.trim(),
-        mobileNumber: mobileNumber.trim(),
-        deliveryAddress: {
-            street: deliveryAddress.street.trim(),
-            landmark: deliveryAddress.landmark ? deliveryAddress.landmark.trim() : '',
-            city: deliveryAddress.city ? deliveryAddress.city.trim() : 'Jaipur',
-            pincode: deliveryAddress.pincode ? String(deliveryAddress.pincode).trim() : '302001',
-            coordinates: deliveryAddress.coordinates || { lat: 26.9124, lng: 75.7873 }
-        },
-        planId: resolvedPlanId,
-        planName: resolvedPlanTitle || `Monthly ${planType} Tiffin`,
-        price: resolvedPrice,
-        planType: planType,
-        duration: dur,
-        status: 'active',
-        startDate: start,
-        endDate: end,
-        quantity: Math.max(1, Number(quantity) || 1),
-        rotiPreference: rotiPreference || 'Standard',
-        deliverySequence: Math.max(0, Number(req.body.deliverySequence) || 0),
-        adminNotes: notesSummary
-    });
-
-    // Automatically trigger idempotent daily delivery generation so today's delivery is immediately ready
+exports.manualOptions = catchAsync(async (req,res)=>{
+    const [plans,areas]=await Promise.all([
+        SubscriptionPlan.find({isActive:true}).sort({duration:1}).lean(),
+        require('../models/area').find({isActive:true}).select('displayName name').lean()
+    ]);
+    res.set('Cache-Control','no-store').json({success:true,data:{
+        today:iso(today()),plans:plans.filter(activePlan),areas:areas.map(a=>a.displayName||a.name)
+    }});
+});
+function phoneVariants(phone) {
+    return [phone,'+91'+phone,'91'+phone,'0'+phone];
+}
+async function matchCustomer(phone) {
+    const matches=await User.find({role:'customer',status:{$ne:'suspended'},phone:{$in:phoneVariants(phone)}})
+        .select('name addresses').limit(2).lean();
+    return matches.length===1 ? matches[0] : null;
+}
+exports.manualCustomer = catchAsync(async (req,res)=>{
+    const phone=phoneNumber(req.body.mobileNumber);
+    const [user,last,order]=await Promise.all([
+        matchCustomer(phone),
+        Subscription.findOne({mobileNumber:{$in:phoneVariants(phone)}}).sort({createdAt:-1})
+            .select('customerName deliveryAddress').lean(),
+        require('../models/orderSchema').findOne({customerPhone:phone,status:{$nin:['Cancelled','cancelled','Rejected']}})
+            .sort({createdAt:-1}).select('customerName deliveryAddress area').lean()
+    ]);
+    const saved=user?.addresses?.find(a=>a.isDefault)||user?.addresses?.[0];
+    const address=last?.deliveryAddress||order?.deliveryAddress||saved;
+    res.set('Cache-Control','no-store').json({success:true,data:{
+        name:user?.name||last?.customerName||order?.customerName||'',street:address?.street||'',
+        landmark:address?.landmark||'',area:address?.area||(!last && order?.area)||'',
+        city:address?.city||'Jaipur',pincode:address?.pincode||''
+    }});
+});
+function manualText(value,max,required=false) {
+    const text=typeof value==='string'?value.trim():'';
+    if ((required && !text) || text.length>max) throw new AppError('Check name, address and notes',400);
+    return text;
+}
+exports.createManualSubscription = catchAsync(async (req,res)=>{
+    const b=req.body;
+    const mobileNumber=phoneNumber(b.mobileNumber);
+    const customerName=manualText(b.customerName,90,true);
+    const a=b.deliveryAddress;
+    const deliveryAddress={
+        street:manualText(a?.street,300,true),area:manualText(a?.area,80),landmark:manualText(a?.landmark,120),
+        city:manualText(a?.city,80)||'Jaipur',pincode:manualText(a?.pincode,6)||'303002'
+    };
+    if (!/^\d{6}$/.test(deliveryAddress.pincode)) throw new AppError('Check delivery PIN',400);
+    const {planType,duration,quantity,price,requestId,channel,paymentMethod,amountReceived}=b;
+    if (typeof requestId!=='string'||!/^[a-zA-Z0-9_-]{16,80}$/.test(requestId))
+        throw new AppError('Refresh the page and reopen Add subscription',400);
+    if (!['lunch','dinner','both'].includes(planType)||!['call','whatsapp','offline'].includes(channel))
+        throw new AppError('Choose a meal and source',400);
+    if (!Number.isInteger(duration)||duration<1||duration>365||!Number.isInteger(quantity)||quantity<1||quantity>100)
+        throw new AppError('Check duration and quantity',400);
+    if (![price,amountReceived].every(n=>Number.isFinite(n)&&n>=0&&n<=1000000&&Math.abs(n*100-Math.round(n*100))<0.000001)
+        ||price<1||amountReceived>price||!['whatsapp_upi','cash','bank_transfer','pending'].includes(paymentMethod)
+        ||(paymentMethod==='pending')!==(amountReceived===0)) throw new AppError('Check total and payment received',400);
+    const paymentStatus=amountReceived===0?'pending':amountReceived===price?'paid':'partial';
+    const start=calendar(b.startDate);
+    const {startDate,endDate}=period(duration,null,start);
+    const deliverySequence=b.deliverySequence??0;
+    if (!Number.isInteger(deliverySequence)||deliverySequence<0||deliverySequence>9999)
+        throw new AppError('Check delivery stop number',400);
+    const user=await matchCustomer(mobileNumber);
+    const fingerprint=digest(b);
+    const locks=Subscription.db.collection('manual_subscription_guards');
+    let saved,replayed;
     try {
-        const { generateDailyTiffinDeliveries } = require('../services/tiffinDeliveryService');
-        await generateDailyTiffinDeliveries();
-    } catch (e) {
-        console.error('Auto delivery generation error after manual sub create:', e.message);
+        await Subscription.db.transaction(async session=>{
+            // Serialize all slots for one mobile. Both overlaps lunch and dinner.
+            await locks.updateOne({_id:digest(mobileNumber)},{$inc:{attempts:1}},{upsert:true,session});
+            const old=await Subscription.findOne({manualRequest:requestId}).select('+manualFingerprint').session(session);
+            if (old) {
+                if(old.manualFingerprint!==fingerprint) throw new AppError('Request changed. Check Subscribers.',409);
+                saved=old;replayed=true;return;
+            }
+            if (start<today()) throw new AppError('Choose today or a future date',400);
+            const overlap=await Subscription.findOne({
+                mobileNumber:{$in:phoneVariants(mobileNumber)},status:{$in:['pending','active','paused']},
+                planType:{$in:planType==='both'?['both','lunch','dinner']:['both',planType]},
+                startDate:{$lte:endDate},endDate:{$gte:startDate}
+            }).sort({endDate:-1}).session(session);
+            if (overlap) throw new AppError('Existing '+overlap.planType+' plan covers '+iso(overlap.startDate)+' to '+iso(overlap.endDate)+'. Check Subscribers or choose a later date.',409);
+            let plan;
+            if (b.planId) {
+                if (!mongoose.isObjectIdOrHexString(b.planId)) throw new AppError('Select a valid plan',400);
+                plan=await SubscriptionPlan.findById(b.planId).session(session);
+                if (!plan||!activePlan(plan)||plan.planType!==planType||plan.duration!==duration||
+                    (b.agreedPrice!==true && Math.round(plan.price*quantity*100)!==Math.round(price*100)))
+                    throw new AppError('Plan changed. Reopen Add subscription.',409);
+            } else {
+                if (b.agreedPrice!==true||price<quantity) throw new AppError('Enter a custom plan total',400);
+                const spec={title:'Custom '+planType+' · '+duration+' days',planType,duration,isActive:false,price:price/quantity};
+                plan=await SubscriptionPlan.findOneAndUpdate(spec,{$setOnInsert:spec},{upsert:true,new:true,session});
+            }
+            [saved]=await Subscription.create([{
+                userId:user && user.name.trim().toLowerCase()===customerName.toLowerCase()?user._id:null,
+                customerName,mobileNumber,deliveryAddress,planId:plan._id,planName:plan.title,
+                planType,duration,startDate,endDate,quantity,price,paymentMethod,paymentStatus,amountReceived,
+                status:'active',deliverySequence,rotiPreference:manualText(b.rotiPreference,80)||'Standard',
+                adminNotes:manualText(b.adminNotes,400),manualChannel:channel,manualRequest:requestId,manualFingerprint:fingerprint
+            }],{session});
+            replayed=false;
+        });
+    } catch(err) {
+        if (err.code===11000) throw new AppError('Another save is in progress. Check Subscribers.',409);
+        throw err;
     }
-
-    res.status(201).json({
-        success: true,
-        message: 'Manual subscription created & activated successfully',
-        data: newSubscription
-    });
+    let deliveryWarning='';
+    if (day(saved.startDate)===today() && saved.status==='active') {
+        try {
+            const {generateDailyTiffinDeliveries}=require('../services/tiffinDeliveryService');
+            const dateString=iso(today());
+            await generateDailyTiffinDeliveries(dateString);
+            const stops=await DailyDelivery.find({subscriptionId:saved._id,dateString}).select('assignedTo').lean();
+            if(stops.length!==(saved.planType==='both'?2:1)) deliveryWarning='Check today’s tiffin list.';
+            else if(stops.some(s=>!s.assignedTo)) deliveryWarning='Assign a rider in Delivery.';
+        } catch {
+            deliveryWarning='Delivery sync pending. Refresh Delivery before dispatch.';
+        }
+    }
+    res.status(replayed?200:201).json({success:true,replayed,deliveryWarning,
+        data:{_id:saved._id,customerName:saved.customerName,startDate:saved.startDate,endDate:saved.endDate,status:saved.status}});
 });

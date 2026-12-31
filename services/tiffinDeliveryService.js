@@ -61,7 +61,7 @@ async function generate(dateString) {
       wanted.add(key(filter));
       const prior = current.get(key(filter));
 
-      const {assignedTo,area} = resolve(sub.deliveryAddress,slot);
+      const {assignedTo,area} = resolve(sub.deliveryAddress,slot,sub.deliveryAddress?.area);
       const quantity = sub.quantity || 1;
       const data = {...filter,date,userId:sub.userId,customerName:sub.customerName,mobileNumber:sub.mobileNumber,
         status:assignedTo ? 'assigned':'scheduled', assignedTo,deliveryBoyId:assignedTo,

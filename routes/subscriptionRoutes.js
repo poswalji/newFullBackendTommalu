@@ -24,6 +24,8 @@ router.post('/requests/:id/reject', subscriptionController.rejectSubscriptionReq
 
 // 2. Manage Active Subscriptions
 router.get('/', subscriptionController.getAllActiveSubscriptions);
+router.get('/manual/options', subscriptionController.manualOptions);
+router.post('/manual/customer', subscriptionController.manualCustomer);
 router.post('/manual', subscriptionController.createManualSubscription); // Manual/WhatsApp subscription
 router.put('/:id', subscriptionController.updateSubscriptionDetails);      // Full Edit
 router.patch('/:id/details', subscriptionController.updateSubscriptionDetails); // Full Edit alternative
