@@ -7,249 +7,13 @@ const asyncHandler = require('../utils/asyncHandler');
 const AppError = require('../utils/appError');
 const { getIndianDateString } = require('../services/tiffinDeliveryService');
 
-// Seed realistic starter inventory items if collection is empty
-// Seed realistic starter inventory items matching user's exact 50-order cost breakdown
-const seedDefaultInventory = async () => {
-  const defaultItems = [
-    // 1. Raw Grocery & Spices (15 Items matching 50-orders ₹1,288 cost)
-    {
-      name: 'Aata (Wheat Flour)',
-      category: 'raw_grocery',
-      currentStock: 50,
-      unit: 'kg',
-      minThreshold: 15,
-      costPerUnit: 34.8, // 50kg / 3 days = 16.67kg/day -> ₹580/50 orders
-      notes: '50 kg / 3 days (₹580 for 50 orders, ₹11.60/meal)'
-    },
-    {
-      name: 'Cooking Oil (Tel)',
-      category: 'spices_oil',
-      currentStock: 15,
-      unit: 'liters',
-      minThreshold: 3,
-      costPerUnit: 166.67, // 15kg / 10 days = 1.5kg/day -> ₹250/50 orders (₹2,500 tin)
-      notes: '15 kg / 10 days, ₹2,500 tin (₹250 for 50 orders, ₹5.00/meal)'
-    },
-    {
-      name: 'Namak (Salt)',
-      category: 'spices_oil',
-      currentStock: 10,
-      unit: 'kg',
-      minThreshold: 2,
-      costPerUnit: 20,
-      notes: 'Daily cooking salt (₹5 for 50 orders, ₹0.10/meal)'
-    },
-    {
-      name: 'Mirch (Red Chilli Powder)',
-      category: 'spices_oil',
-      currentStock: 5,
-      unit: 'packets',
-      minThreshold: 1,
-      costPerUnit: 54,
-      notes: 'Daily red chilli powder (₹54 for 50 orders, ₹1.08/meal)'
-    },
-    {
-      name: 'Haldi (Turmeric)',
-      category: 'spices_oil',
-      currentStock: 5,
-      unit: 'packets',
-      minThreshold: 1,
-      costPerUnit: 15,
-      notes: 'Daily turmeric powder (₹15 for 50 orders, ₹0.30/meal)'
-    },
-    {
-      name: 'Hing / Masale (Garam Masala)',
-      category: 'spices_oil',
-      currentStock: 5,
-      unit: 'packets',
-      minThreshold: 1,
-      costPerUnit: 16,
-      notes: 'Aromatic hing and garam masale (₹16 for 50 orders, ₹0.32/meal)'
-    },
-    {
-      name: 'Saunf (Fennel Seeds)',
-      category: 'spices_oil',
-      currentStock: 5,
-      unit: 'packets',
-      minThreshold: 1,
-      costPerUnit: 16,
-      notes: 'Saunf for tadka and digestive aroma (₹16 for 50 orders, ₹0.32/meal)'
-    },
-    {
-      name: 'Jeera (Cumin Seeds)',
-      category: 'spices_oil',
-      currentStock: 5,
-      unit: 'packets',
-      minThreshold: 1,
-      costPerUnit: 25,
-      notes: 'Daily jeera tadka (₹6.17 for 50 orders, ₹0.123/meal)'
-    },
-    {
-      name: 'Kali Mirch (Black Pepper)',
-      category: 'spices_oil',
-      currentStock: 2,
-      unit: 'packets',
-      minThreshold: 1,
-      costPerUnit: 0,
-      notes: 'Kali mirch buffer (₹0 for 50 orders)'
-    },
-    {
-      name: 'Kasuri Methi',
-      category: 'spices_oil',
-      currentStock: 4,
-      unit: 'packets',
-      minThreshold: 1,
-      costPerUnit: 25,
-      notes: 'Aroma & sabzi tempering (₹6.25 for 50 orders, ₹0.125/meal)'
-    },
-    {
-      name: 'Lahsun (Garlic)',
-      category: 'dairy_perishables',
-      currentStock: 5,
-      unit: 'kg',
-      minThreshold: 1,
-      costPerUnit: 100,
-      notes: 'Fresh garlic cloves (₹10 for 50 orders, ₹0.20/meal)'
-    },
-    {
-      name: 'Hari Mirch (Green Chilli)',
-      category: 'dairy_perishables',
-      currentStock: 4,
-      unit: 'kg',
-      minThreshold: 1,
-      costPerUnit: 50,
-      notes: 'Fresh green chillies (₹5 for 50 orders, ₹0.10/meal)'
-    },
-    {
-      name: 'Pyaj (Onion)',
-      category: 'dairy_perishables',
-      currentStock: 20,
-      unit: 'kg',
-      minThreshold: 5,
-      costPerUnit: 28,
-      notes: 'Gravy & fresh salad (₹70 for 50 orders, ₹1.40/meal)'
-    },
-    {
-      name: 'Dal (Daily Pulses)',
-      category: 'raw_grocery',
-      currentStock: 25,
-      unit: 'kg',
-      minThreshold: 5,
-      costPerUnit: 90,
-      notes: 'Yellow toor / moong daily dal (₹135 for 50 orders, ₹2.70/meal)'
-    },
-    {
-      name: 'Chawal (Daily Rice)',
-      category: 'raw_grocery',
-      currentStock: 30,
-      unit: 'kg',
-      minThreshold: 8,
-      costPerUnit: 40,
-      notes: 'Steamed basmati grains (₹120 for 50 orders, ₹2.40/meal)'
-    },
-
-    // 2. Operational & Daily Delivery Expenses (5 Items matching 50-orders ₹955 cost)
-    {
-      name: 'Main Sabji (Fresh Veggies)',
-      category: 'dairy_perishables',
-      currentStock: 7,
-      unit: 'days',
-      minThreshold: 1,
-      costPerUnit: 300,
-      notes: 'Daily seasonal fresh vegetables basket (₹300 for 50 orders, ₹6.00/meal)'
-    },
-    {
-      name: 'Cooking Gas (Commercial LPG)',
-      category: 'cleaning_other',
-      currentStock: 10,
-      unit: 'days',
-      minThreshold: 2,
-      costPerUnit: 200,
-      notes: 'Commercial kitchen LPG burners (₹200 for 50 orders, ₹4.00/meal)'
-    },
-    {
-      name: 'Meal Packing (Boxes, Trays, Foils)',
-      category: 'packaging',
-      currentStock: 250,
-      unit: 'pieces',
-      minThreshold: 50,
-      costPerUnit: 3.76,
-      notes: 'Boxes, meal trays & silver foil (₹188 for 50 orders, ₹3.76/meal)'
-    },
-    {
-      name: 'Delivery Petrol (Rider Conveyance)',
-      category: 'cleaning_other',
-      currentStock: 7,
-      unit: 'days',
-      minThreshold: 1,
-      costPerUnit: 166.67,
-      notes: 'Daily rider bike petrol conveyance (₹166.67 for 50 orders, ₹3.33/meal)'
-    },
-    {
-      name: 'Hidden & Miscellaneous Cost Buffer',
-      category: 'cleaning_other',
-      currentStock: 10,
-      unit: 'days',
-      minThreshold: 2,
-      costPerUnit: 100,
-      notes: 'Cleaning, kitchen buffer & spillages (₹100 for 50 orders, ₹2.00/meal)'
-    },
-
-    // 3. Reusable Assets & Packaging Kits
-    {
-      name: 'Steel Tiffin Dabba (3-Tier Subscription Box)',
-      category: 'tiffin_boxes',
-      currentStock: 42,
-      unit: 'boxes',
-      minThreshold: 10,
-      costPerUnit: 320,
-      notes: 'Reusable subscription tiffins for long-term plans'
-    },
-    {
-      name: 'Cutlery Kits (Spoon + Tissue + Toothpick)',
-      category: 'packaging',
-      currentStock: 350,
-      unit: 'kits',
-      minThreshold: 60,
-      costPerUnit: 1.5,
-      notes: 'Packed with every delivery order'
-    }
-  ];
-
-  for (const item of defaultItems) {
-    const exists = await InventoryItem.findOne({
-      name: { $regex: new RegExp('^' + item.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i') }
-    });
-    if (!exists) {
-      await InventoryItem.create(item);
-    }
-  }
-};
-
-// 1. GET INVENTORY OVERVIEW & DASHBOARD
 exports.getInventoryOverview = asyncHandler(async (req, res, next) => {
-  await seedDefaultInventory();
-
-  const { category, search, lowStockOnly } = req.query;
-
-  const query = { isActive: true };
-
-  if (category && category !== 'all') {
-    query.category = category;
-  }
-
-  if (search && search.trim()) {
-    query.name = { $regex: search.trim(), $options: 'i' };
-  }
-
-  let items = await InventoryItem.find(query).sort({ currentStock: 1, name: 1 }).lean();
-
-  if (lowStockOnly === 'true') {
-    items = items.filter(i => i.currentStock <= i.minThreshold);
-  }
-
-  // Calculate Overview Stats
-  const allActive = await InventoryItem.find({ isActive: true }).lean();
+  const {category,search,lowStockOnly}=req.query;
+  const term=String(search || '').trim().toLowerCase();
+  const allActive=await InventoryItem.find({isActive:true}).sort({currentStock:1,name:1}).lean();
+  const items=allActive.filter(i=>(!category || category==='all' || i.category===category) &&
+    (!term || i.name.toLowerCase().includes(term)) &&
+    (lowStockOnly!=='true' || i.currentStock<=i.minThreshold));
   const lowStockItems = allActive.filter(i => i.currentStock <= i.minThreshold);
   const outOfStockItems = allActive.filter(i => i.currentStock === 0);
 
@@ -257,298 +21,6 @@ exports.getInventoryOverview = asyncHandler(async (req, res, next) => {
   allActive.forEach(item => {
     totalValue += (item.currentStock || 0) * (item.costPerUnit || 0);
   });
-
-  // Calculate exact Meal Demand & Kitchen Raw Material Estimator
-  const todayString = getIndianDateString(new Date());
-  const { getStartOfDayFromDateString } = require('../services/tiffinDeliveryService');
-  const startOfDay = getStartOfDayFromDateString(todayString);
-  const Order = require('../models/orderSchema');
-
-  // Count active daily deliveries, active subscriptions (with plan details) and today's food orders
-  const [todayDeliveries, activeSubs, todayOrders] = await Promise.all([
-    DailyDelivery.find({ dateString: todayString, status: { $ne: 'cancelled' } }).lean(),
-    Subscription.find({ status: 'active' }).populate('planId').lean(),
-    Order.find({
-      createdAt: { $gte: startOfDay },
-      status: { $nin: ['Cancelled', 'cancelled', 'Rejected', 'rejected'] }
-    }).lean()
-  ]);
-
-  // 1. Fixed Subscription Tiffins (Active Subscribers)
-  let totalSubscriberMealsToday = 0;
-  let subscriptionRevenueToday = 0;
-  let subLunchCount = 0;
-  let subDinnerCount = 0;
-
-  const subMap = new Map();
-  activeSubs.forEach(s => subMap.set(s._id.toString(), s));
-
-  if (todayDeliveries.length > 0) {
-    todayDeliveries.forEach(d => {
-      const slot = (d.slot || 'lunch').toLowerCase();
-      const qty = Number(d.quantity) || 1;
-      if (slot === 'dinner') subDinnerCount += qty;
-      else subLunchCount += qty;
-      totalSubscriberMealsToday += qty;
-
-      const sub = subMap.get(d.subscriptionId?.toString());
-      let perMealRate = 80;
-      if (sub) {
-        const dur = Number(sub.duration) || 30;
-        const mPerDay = (sub.planType === 'both' ? 2 : 1) * (Number(sub.quantity) || 1);
-        const totalPlanMeals = dur * mPerDay;
-        const netPrice = Math.max(0, (Number(sub.price) || (sub.planId && Number(sub.planId.price)) || 0) - (Number(sub.referralDiscount) || 0));
-        if (netPrice > 0 && totalPlanMeals > 0) {
-          perMealRate = netPrice / totalPlanMeals;
-        } else {
-          perMealRate = sub.planType === 'both' ? 75 : 80;
-        }
-      }
-      subscriptionRevenueToday += perMealRate * qty;
-    });
-  } else if (activeSubs.length > 0) {
-    activeSubs.forEach(sub => {
-      const qty = Number(sub.quantity) || 1;
-      const dur = Number(sub.duration) || 30;
-      const pName = (sub.planName || (sub.planId && sub.planId.title) || '').toLowerCase();
-      const pType = (sub.planType || (sub.planId && sub.planId.planType) || '').toLowerCase();
-      const mTypes = Array.isArray(sub.mealTypes) ? sub.mealTypes.map(m => m.toLowerCase()) : [];
-
-      const hasLunch = pType === 'lunch' || pType === 'both' || mTypes.includes('lunch') || pName.includes('lunch') || pName.includes('both');
-      const hasDinner = pType === 'dinner' || pType === 'both' || mTypes.includes('dinner') || pName.includes('dinner') || pName.includes('both');
-
-      const mealsPerDay = ((hasLunch && hasDinner) || pType === 'both' ? 2 : 1) * qty;
-
-      if (hasLunch) subLunchCount += qty;
-      if (hasDinner) subDinnerCount += qty;
-      if (!hasLunch && !hasDinner) subLunchCount += qty;
-
-      totalSubscriberMealsToday += mealsPerDay;
-
-      const totalPlanMeals = dur * mealsPerDay;
-      const netPrice = Math.max(0, (Number(sub.price) || (sub.planId && Number(sub.planId.price)) || 0) - (Number(sub.referralDiscount) || 0));
-      let perMealRate = 80;
-      if (netPrice > 0 && totalPlanMeals > 0) {
-        perMealRate = netPrice / totalPlanMeals;
-      } else {
-        perMealRate = pType === 'both' ? 75 : 80;
-      }
-      subscriptionRevenueToday += perMealRate * mealsPerDay;
-    });
-  }
-
-  // 2. Daily On-Demand Orders (Daily Thalis)
-  let totalOnDemandMealsToday = 0;
-  let onDemandRevenueToday = 0;
-  let onDemandLunchCount = 0;
-  let onDemandDinnerCount = 0;
-
-  todayOrders.forEach(ord => {
-    const qty = ord.items?.reduce((s, it) => s + (Number(it.quantity) || 1), 0) || 1;
-    const slot = (ord.timeSlot || ord.metadata?.mealType || 'lunch').toLowerCase();
-    if (slot.includes('dinner') || slot.includes('evening')) onDemandDinnerCount += qty;
-    else onDemandLunchCount += qty;
-
-    totalOnDemandMealsToday += qty;
-    onDemandRevenueToday += Number(ord.totalAmount) || (qty * 99);
-  });
-
-  // 3. Combined Total Meals
-  const totalMealsToday = totalSubscriberMealsToday + totalOnDemandMealsToday;
-  const todayLunchCount = subLunchCount + onDemandLunchCount;
-  const todayDinnerCount = subDinnerCount + onDemandDinnerCount;
-
-  // 4. Effective Rates & Real Revenue
-  const avgSubscriberPerMealRate = totalSubscriberMealsToday > 0 ? (subscriptionRevenueToday / totalSubscriberMealsToday) : 80;
-  const avgOnDemandPerMealRate = totalOnDemandMealsToday > 0 ? (onDemandRevenueToday / totalOnDemandMealsToday) : 99;
-
-  const totalActualRevenueToday = Math.round(subscriptionRevenueToday + onDemandRevenueToday);
-  const blendedRatePerMeal = totalMealsToday > 0 ? Number((totalActualRevenueToday / totalMealsToday).toFixed(2)) : 85.70;
-
-  // Helper for Real-World Economies of Scale Calculation (Fixed vs Variable Cost Curve)
-  const calculateEconomiesOfScale = (mealCount, sellingPrice = 99) => {
-    const n = Math.max(1, Number(mealCount) || 1);
-    const sp = Math.max(1, Number(sellingPrice) || 99);
-
-    // Sub-linear scaling exponents based on commercial central kitchen physics:
-    // - Cooking gas: Base heat overhead, doesn't double at 100 orders (~₹279 vs ₹200)
-    // - Delivery petrol: Route density & multi-drop clusters (~₹239 vs ₹166.67)
-    // - Packaging: 1 box/thali with wholesale carton discounts (~₹366 vs ₹188)
-    // - Main sabzi: Mandi wholesale crate rates (~₹560 vs ₹300)
-    // - Hidden / Overhead: Semi-fixed cleaning & maintenance (~₹137 vs ₹100)
-    // - Raw grocery: 15 items with batching efficiency and bulk grain discounts (~₹2,472 vs ₹1,288)
-    const gasCost = 200 * Math.pow(n / 50, 0.48);
-    const petrolCost = 166.67 * Math.pow(n / 50, 0.52);
-    const packingCost = 188 * Math.pow(n / 50, 0.96);
-    const sabziCost = 300 * Math.pow(n / 50, 0.90);
-    const hiddenCost = 100 * Math.pow(n / 50, 0.45);
-
-    const operationalCost = gasCost + petrolCost + packingCost + sabziCost + hiddenCost;
-    const rawGroceryCost = 1288.42 * Math.pow(n / 50, 0.94);
-
-    const totalCost = rawGroceryCost + operationalCost;
-    const costPerThali = totalCost / n;
-    const revenue = n * sp;
-    const netProfit = revenue - totalCost;
-    const profitMargin = (netProfit / revenue) * 100;
-
-    return {
-      mealCount: n,
-      rawGroceryCost: Math.round(rawGroceryCost),
-      operationalCost: Math.round(operationalCost),
-      totalCost: Math.round(totalCost),
-      costPerThali: Number(costPerThali.toFixed(2)),
-      revenue: Math.round(revenue),
-      netProfit: Math.round(netProfit),
-      profitMargin: Number(profitMargin.toFixed(1)),
-      monthlyProfit: Math.round(netProfit * 30),
-      breakdown: {
-        gasCost: Math.round(gasCost),
-        petrolCost: Math.round(petrolCost),
-        packingCost: Math.round(packingCost),
-        sabziCost: Math.round(sabziCost),
-        hiddenCost: Math.round(hiddenCost)
-      }
-    };
-  };
-
-  // Base 50-order benchmark with realistic dual-stream model (e.g. 35 fixed tiffins @ ₹80 + 15 on-demand @ ₹99)
-  const baselineRevenue50 = Math.round((35 * 80) + (15 * 99)); // ₹4,285
-  const baselineRate50 = Number((baselineRevenue50 / 50).toFixed(2)); // ₹85.70
-
-  // 5. Calculate today's scale with blended rate
-  const effectiveMealCount = totalMealsToday > 0 ? totalMealsToday : 50;
-  const todayScale = calculateEconomiesOfScale(
-    effectiveMealCount,
-    totalMealsToday > 0 ? blendedRatePerMeal : baselineRate50
-  );
-
-  // If we have actual today meals, overwrite revenue with exact rupee sum from subscribers + orders
-  if (totalMealsToday > 0) {
-    todayScale.revenue = totalActualRevenueToday;
-    todayScale.netProfit = totalActualRevenueToday - todayScale.totalCost;
-    todayScale.profitMargin = Number(((todayScale.netProfit / totalActualRevenueToday) * 100).toFixed(1));
-    todayScale.monthlyProfit = todayScale.netProfit * 30;
-  }
-
-  // Dual-Stream Revenue & True Profit Breakdown
-  const revenueBreakdown = {
-    // Fixed Subscription Tiffins Stream
-    subscriberMeals: totalSubscriberMealsToday,
-    subscriberRevenue: Math.round(subscriptionRevenueToday),
-    avgSubscriberPerMealRate: Number(avgSubscriberPerMealRate.toFixed(2)),
-    subscriberCostEstimate: Math.round(totalSubscriberMealsToday * todayScale.costPerThali),
-    subscriberNetProfit: Math.round(subscriptionRevenueToday - (totalSubscriberMealsToday * todayScale.costPerThali)),
-    subscriberMarginPercent: subscriptionRevenueToday > 0
-      ? Number((((subscriptionRevenueToday - (totalSubscriberMealsToday * todayScale.costPerThali)) / subscriptionRevenueToday) * 100).toFixed(1))
-      : 0,
-
-    // On-Demand Orders Stream
-    onDemandMeals: totalOnDemandMealsToday,
-    onDemandRevenue: Math.round(onDemandRevenueToday),
-    avgOnDemandPerMealRate: Number(avgOnDemandPerMealRate.toFixed(2)),
-    onDemandCostEstimate: Math.round(totalOnDemandMealsToday * todayScale.costPerThali),
-    onDemandNetProfit: Math.round(onDemandRevenueToday - (totalOnDemandMealsToday * todayScale.costPerThali)),
-    onDemandMarginPercent: onDemandRevenueToday > 0
-      ? Number((((onDemandRevenueToday - (totalOnDemandMealsToday * todayScale.costPerThali)) / onDemandRevenueToday) * 100).toFixed(1))
-      : 0,
-
-    // Combined Blended Performance
-    totalMeals: totalMealsToday,
-    blendedTotalRevenue: totalMealsToday > 0 ? totalActualRevenueToday : baselineRevenue50,
-    blendedEffectivePerMealRate: totalMealsToday > 0 ? blendedRatePerMeal : baselineRate50,
-    kitchenProductionCost: todayScale.totalCost,
-    costPerThali: todayScale.costPerThali,
-    trueNetProfit: todayScale.netProfit,
-    trueProfitMarginPercent: todayScale.profitMargin,
-    monthlyProjectedProfit: todayScale.monthlyProfit,
-
-    // Comparison against flat naive ₹99
-    naiveRevenueAt99: Math.round(effectiveMealCount * 99),
-    naiveProfitAt99: Math.round((effectiveMealCount * 99) - todayScale.totalCost),
-    profitAdjustmentDueToSubscriptions: Math.round(
-      (effectiveMealCount * 99) - (totalMealsToday > 0 ? totalActualRevenueToday : baselineRevenue50)
-    )
-  };
-
-  // User's Real 50-Orders Daily Costing Benchmarks
-  const costBenchmarks = {
-    baseOrdersCount: 50,
-    benchmarkSellingPrice: 99,
-    rawMaterials: [
-      { name: 'Aata (Wheat Flour)', spec: '50 kg / 3 days (16.67 kg/day)', costPer50: 580, costPerMeal: 11.60, unit: 'kg' },
-      { name: 'Cooking Oil (Tel)', spec: '15 kg / 10 days (₹2,500 / tin)', costPer50: 250, costPerMeal: 5.00, unit: 'liters' },
-      { name: 'Dal (Daily Pulses)', spec: 'Toor / Moong Daily Dal', costPer50: 135, costPerMeal: 2.70, unit: 'kg' },
-      { name: 'Chawal (Rice)', spec: 'Steamed / Basmati Grains', costPer50: 120, costPerMeal: 2.40, unit: 'kg' },
-      { name: 'Pyaj (Onion)', spec: 'Daily Gravy & Salad', costPer50: 70, costPerMeal: 1.40, unit: 'kg' },
-      { name: 'Mirch (Red Chilli Powder)', spec: 'Seasoning & Tadka', costPer50: 54, costPerMeal: 1.08, unit: 'grams' },
-      { name: 'Saunf', spec: 'Tadka & Flavoring', costPer50: 16, costPerMeal: 0.32, unit: 'grams' },
-      { name: 'Hing / Garam Masale', spec: 'Aromatic Spices', costPer50: 16, costPerMeal: 0.32, unit: 'grams' },
-      { name: 'Haldi (Turmeric)', spec: 'Daily Spices', costPer50: 15, costPerMeal: 0.30, unit: 'grams' },
-      { name: 'Lahsun (Garlic)', spec: 'Tadka & Chutney', costPer50: 10, costPerMeal: 0.20, unit: 'grams' },
-      { name: 'Kasuri Methi', spec: 'Aroma & Gravy', costPer50: 6.25, costPerMeal: 0.125, unit: 'grams' },
-      { name: 'Jeera (Cumin Seeds)', spec: 'Tempering & Tadka', costPer50: 6.17, costPerMeal: 0.123, unit: 'grams' },
-      { name: 'Namak (Salt)', spec: 'Daily Cooking', costPer50: 5, costPerMeal: 0.10, unit: 'kg' },
-      { name: 'Hari Mirch (Green Chilli)', spec: 'Fresh Chillies', costPer50: 5, costPerMeal: 0.10, unit: 'kg' },
-      { name: 'Kali Mirch', spec: 'Crushed Peppercorns', costPer50: 0, costPerMeal: 0, unit: 'grams' }
-    ],
-    operationalExpenses: [
-      { name: 'Main Sabji (Fresh Veggies)', spec: 'Seasonal Daily Sabzi', costPer50: 300, costPerMeal: 6.00 },
-      { name: 'Cooking Gas (Commercial LPG)', spec: 'Burners & Tandoor', costPer50: 200, costPerMeal: 4.00 },
-      { name: 'Packing (Boxes, Trays, Foils)', spec: 'Meal Trays, Containers, Foils', costPer50: 188, costPerMeal: 3.76 },
-      { name: 'Delivery Fuel (Petrol)', spec: 'Rider Bike Conveyance', costPer50: 166.67, costPerMeal: 3.33 },
-      { name: 'Hidden & Miscellaneous Cost', spec: 'Cleaning, Wastage, Buffer', costPer50: 100, costPerMeal: 2.00 }
-    ],
-    totals: {
-      rawMaterialTotal50: 1288.42,
-      operationalTotal50: 954.67,
-      grandTotalCost50: 2243.09,
-      costPerMeal: 44.86,
-      rawMaterialPerMeal: 25.77,
-      operationalPerMeal: 19.09,
-      benchmarkRevenue50: 4950,
-      benchmarkNetProfit50: 2706.91,
-      profitMarginPercent: 54.7,
-      // Dual-stream 50 orders (35 fixed subs @ ₹80 + 15 on-demand @ ₹99)
-      blendedRevenue50: baselineRevenue50,
-      blendedNetProfit50: baselineRevenue50 - 2243.09,
-      blendedMarginPercent: Number((((baselineRevenue50 - 2243.09) / baselineRevenue50) * 100).toFixed(1)),
-      fixedSubMealRate: 80,
-      onDemandMealRate: 99
-    },
-    revenueBreakdown,
-    // Real-world Economies of Scale Comparative Benchmarks
-    scaleComparison: [25, 50, 75, 100, 200].map(cnt => calculateEconomiesOfScale(cnt, 99))
-  };
-
-  const kitchenDemandForecast = {
-    todayMealsTotal: totalMealsToday,
-    lunchCount: todayLunchCount,
-    dinnerCount: todayDinnerCount,
-    subscriberMealsTotal: totalSubscriberMealsToday,
-    onDemandMealsTotal: totalOnDemandMealsToday,
-    activeSubscribers: activeSubs.length,
-    revenueBreakdown,
-    costSummary: {
-      estimatedTodayRawCost: todayScale.rawGroceryCost,
-      estimatedTodayOperationsCost: todayScale.operationalCost,
-      estimatedTodayTotalCost: todayScale.totalCost,
-      estimatedTodayRevenue: todayScale.revenue,
-      estimatedTodayProfit: todayScale.netProfit,
-      costPerThali: todayScale.costPerThali,
-      linearCostPerThali: 44.86,
-      blendedEffectiveRate: blendedRatePerMeal
-    },
-    estimatedMaterials: {
-      wheatAttaKg: (totalMealsToday * 0.333).toFixed(1),
-      cookingOilLiters: (totalMealsToday * 0.03).toFixed(2),
-      riceKg: (totalMealsToday * 0.06).toFixed(1),
-      dalKg: (totalMealsToday * 0.03).toFixed(1),
-      vegetablesExpense: Math.round(todayScale.breakdown.sabziCost),
-      packagingTraysPcs: totalMealsToday,
-      packagingExpense: Math.round(todayScale.breakdown.packingCost)
-    }
-  };
 
   res.status(200).json({
     success: true,
@@ -560,7 +32,7 @@ exports.getInventoryOverview = asyncHandler(async (req, res, next) => {
         estimatedTotalValue: Math.round(totalValue),
         packagingItemsCount: allActive.filter(i => i.category === 'packaging').length,
         groceryItemsCount: allActive.filter(i => i.category === 'raw_grocery').length,
-        costPerThali: 44.86
+
       },
       lowStockList: lowStockItems.map(i => ({
         id: i._id,
@@ -570,8 +42,7 @@ exports.getInventoryOverview = asyncHandler(async (req, res, next) => {
         minThreshold: i.minThreshold,
         unit: i.unit
       })),
-      demandForecast: kitchenDemandForecast,
-      costBenchmarks,
+
       items
     }
   });
@@ -590,7 +61,7 @@ exports.createInventoryItem = asyncHandler(async (req, res, next) => {
     category: category || 'packaging',
     currentStock: Number(currentStock) || 0,
     unit,
-    minThreshold: Number(minThreshold) || 10,
+    minThreshold: Number(minThreshold ?? 10),
     costPerUnit: Number(costPerUnit) || 0,
     notes: notes || '',
     supplier: supplier || {},
@@ -623,7 +94,7 @@ exports.updateInventoryItem = asyncHandler(async (req, res, next) => {
 
   if (name) item.name = name.trim();
   if (category) item.category = category;
-  if (unit) item.unit = unit;
+  if (unit && unit !== item.unit) return next(new AppError("Create a new item to change units",400));
   if (minThreshold !== undefined) item.minThreshold = Number(minThreshold);
   if (costPerUnit !== undefined) item.costPerUnit = Number(costPerUnit);
   if (notes !== undefined) item.notes = notes;
@@ -643,7 +114,8 @@ exports.adjustStock = asyncHandler(async (req, res, next) => {
   const { quantity, type, note, totalCost } = req.body;
   const numQty = Number(quantity);
 
-  if (isNaN(numQty) || numQty === 0) {
+  if (!Number.isFinite(numQty) || numQty<=0 || !['restock','usage','wastage'].includes(type) ||
+      !Number.isFinite(Number(totalCost ?? 0)) || Number(totalCost ?? 0)<0) {
     return next(new AppError('Valid quantity is required', 400));
   }
 
@@ -653,36 +125,15 @@ exports.adjustStock = asyncHandler(async (req, res, next) => {
   }
 
   const prevStock = item.currentStock;
-  let newStock = prevStock;
-
-  // Determine addition or reduction
-  if (type === 'restock') {
-    newStock = prevStock + Math.abs(numQty);
-    item.lastRestockedAt = new Date();
-  } else {
-    // usage, wastage, or correction
-    newStock = Math.max(0, prevStock - Math.abs(numQty));
-  }
-
-  item.currentStock = newStock;
-
-  // Push history log (keep last 30 logs)
-  item.recentLogs.unshift({
-    type: type || (numQty > 0 ? 'restock' : 'usage'),
-    quantityChanged: Math.abs(numQty),
-    previousStock: prevStock,
-    newStock: newStock,
-    cost: Number(totalCost) || 0,
-    note: note || (type === 'restock' ? 'Stock refilled' : 'Kitchen usage recorded'),
-    performedBy: req.user?._id,
-    createdAt: new Date()
-  });
-
-  if (item.recentLogs.length > 30) {
-    item.recentLogs = item.recentLogs.slice(0, 30);
-  }
-
-  await item.save();
+  const newStock=Number((prevStock+(type==='restock'?numQty:-numQty)).toFixed(6));
+  if (newStock<0 || newStock===prevStock) return next(new AppError('Check available stock and quantity',400));
+  const log={type,quantityChanged:numQty,previousStock:prevStock,newStock,cost:Number(totalCost)||0,
+    note:note || type,performedBy:req.user?._id,createdAt:new Date()};
+  const saved=await InventoryItem.findOneAndUpdate({_id:item._id,currentStock:prevStock,isActive:true,unit:item.unit},{
+    $set:{currentStock:newStock,...(type==='restock'?{lastRestockedAt:new Date()}:{})},
+    $push:{recentLogs:{$each:[log],$position:0,$slice:30}}
+  },{new:true,runValidators:true});
+  if (!saved) return next(new AppError('Stock changed. Refresh and retry.',409));
 
   res.status(200).json({
     success: true,
@@ -691,9 +142,9 @@ exports.adjustStock = asyncHandler(async (req, res, next) => {
       id: item._id,
       name: item.name,
       previousStock: prevStock,
-      currentStock: item.currentStock,
+      currentStock: saved.currentStock,
       unit: item.unit,
-      isLowStock: item.currentStock <= item.minThreshold
+      isLowStock: saved.currentStock <= item.minThreshold
     }
   });
 });

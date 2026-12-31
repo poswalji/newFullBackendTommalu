@@ -30,11 +30,11 @@ exports.listUsers = asyncHandler(async (req, res) => {
   // Validate and sanitize pagination
   const { page: pageNum, limit: limitNum, skip } = sanitizePagination(page, limit, 100);
   
-  const filter = {};
+  const filter = {role:{$ne:'storeOwner'}};
   
   // Validate enum values - must match model enums exactly
   if (role) {
-    const validRole = validateEnum(role, ['customer', 'admin', 'storeOwner', 'delivery']);
+    const validRole = validateEnum(role, ['customer', 'admin', 'delivery']);
     if (validRole) filter.role = validRole;
   }
   if (status) {
@@ -107,7 +107,8 @@ exports.createUser = asyncHandler(async (req, res, next) => {
     return next(new AppError('A user with this email already exists', 400));
   }
 
-  const validRole = validateEnum(role, ['customer', 'admin', 'storeOwner', 'delivery']) || 'customer';
+  if (!['customer','admin','delivery'].includes(role)) return next(new AppError('Invalid role',400));
+  const validRole = role;
   const validStatus = validateEnum(status, ['active', 'suspended']) || 'active';
 
   const user = await User.create({
@@ -151,8 +152,9 @@ exports.updateUser = asyncHandler(async (req, res, next) => {
   if (name !== undefined) updateData.name = sanitizeString(name, 100);
   if (phone !== undefined) updateData.phone = sanitizeString(phone, 20);
   if (role !== undefined) {
-    const validRole = validateEnum(role, ['customer', 'admin', 'storeOwner', 'delivery']);
-    if (validRole) updateData.role = validRole;
+    const validRole = validateEnum(role, ['customer', 'admin', 'delivery']);
+    if (!validRole) return next(new AppError('Invalid role',400));
+    updateData.role = validRole;
   }
   if (status !== undefined) {
     const validStatus = validateEnum(status, ['active', 'suspended']);

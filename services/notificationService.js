@@ -1,7 +1,7 @@
 // notificationService.js - Service for creating and managing notifications
 const Notification = require('../models/notificationSchema');
 const User = require('../models/user');
-const Store = require('../models/store');
+
 const Order = require('../models/orderSchema');
 const { writeNotification, emitToUser, emitToAdmin, getAdmin, sendUserPushNotification, sendAdminPushNotification } = require('../utils/firebase');
 const { info } = require('../utils/logger');
@@ -138,88 +138,6 @@ exports.createNotification = async ({
   }
 };
 
-/**
- * Notify store owner about new order
- */
-exports.notifyStoreOwnerNewOrder = async (order) => {
-  try {
-    // Get store owner
-    const store = await Store.findById(order.storeId).populate('ownerId');
-    if (!store || !store.ownerId) {
-      return;
-    }
-
-    const storeOwnerId = store.ownerId._id || store.ownerId;
-    // ✅ FIXED: Ensure storeOwnerId is converted to string
-    const storeOwnerIdString = storeOwnerId?._id?.toString() || storeOwnerId?.toString() || storeOwnerId;
-
-    // Create notification
-    await this.createNotification({
-      userId: storeOwnerIdString,
-      title: 'New Order Received',
-      message: `You have received a new order #${order._id.toString().slice(-6)} for ₹${order.finalPrice}`,
-      type: 'order_created',
-      relatedId: order._id,
-      relatedModel: 'Order',
-      metadata: {
-        orderId: order._id,
-        finalPrice: order.finalPrice,
-        storeId: order.storeId
-      }
-    });
-
-    // Send email notification to store owner
-    try {
-      const storeOwner = await User.findById(storeOwnerIdString).select('email name');
-      if (storeOwner && storeOwner.email) {
-        const orderPopulated = await Order.findById(order._id)
-          .populate('userId', 'name email');
-
-        emailService.sendNewOrderEmailToStoreOwner(storeOwner.email, {
-          orderId: order._id,
-          orderNumber: order._id.toString().slice(-6),
-          customerName: orderPopulated?.userId?.name || 'Customer',
-          finalPrice: order.finalPrice,
-          items: order.items
-        }).catch(err => {
-          console.error('Error sending new order email to store owner:', err);
-        });
-      }
-    } catch (emailError) {
-      console.error('Error sending email to store owner:', emailError);
-    }
-
-    // Emit specific event for store owners via Firebase & FCM Push
-    try {
-      emitToUser(storeOwnerIdString, 'new_order', {
-        orderId: order._id?.toString() || order._id,
-        storeId: order.storeId?.toString() || order.storeId,
-        finalPrice: order.finalPrice,
-        status: order.status,
-        createdAt: order.createdAt ? order.createdAt.toISOString() : new Date().toISOString()
-      });
-
-      sendUserPushNotification(
-        storeOwnerIdString,
-        '🔔 New Order Received!',
-        `You have received a new order #${order._id.toString().slice(-6).toUpperCase()} for ₹${order.finalPrice}`,
-        {
-          orderId: order._id?.toString() || order._id,
-          type: 'new_order',
-          url: '/store/orders'
-        }
-      ).catch(err => console.warn('Error sending FCM push to store owner:', err.message));
-    } catch (firebaseError) {
-      console.warn('Firebase emit failed for store owner:', firebaseError.message);
-    }
-  } catch (error) {
-    console.error('Error notifying store owner:', error);
-  }
-};
-
-/**
- * Notify customer about order status update
- */
 exports.notifyCustomerOrderUpdate = async (order, status) => {
   try {
     const cleanStatus = (status || '').toString().toLowerCase().replace(/[\s_-]+/g, '');
@@ -356,8 +274,8 @@ exports.notifyCustomerOrderUpdate = async (order, status) => {
  */
 exports.notifyAdminNewOrder = async (order) => {
   try {
-    // Get all admin & storeOwner users
-    const admins = await User.find({ role: { $in: ['admin', 'superAdmin', 'storeOwner'] } }).select('_id email name');
+    // Get all admin users
+    const admins = await User.find({ status:{$ne:'suspended'}, role: { $in: ['admin', 'superAdmin'] } }).select('_id email name');
 
     // Create notifications for all admins
     const notificationPromises = admins.map(admin =>
@@ -418,8 +336,8 @@ exports.notifyAdminNewOrder = async (order) => {
  */
 exports.notifyAdminDeliveryAssignment = async (order) => {
   try {
-    // Get all admin & storeOwner users
-    const admins = await User.find({ role: { $in: ['admin', 'superAdmin', 'storeOwner'] } }).select('_id email name');
+    // Get all admin users
+    const admins = await User.find({ status:{$ne:'suspended'}, role: { $in: ['admin', 'superAdmin'] } }).select('_id email name');
 
     // Populate order with customer and store details
     const orderPopulated = await Order.findById(order._id || order)

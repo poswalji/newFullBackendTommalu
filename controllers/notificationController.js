@@ -111,11 +111,14 @@ exports.updateFCMToken = asyncHandler(async (req, res, next) => {
   const userId = req.user._id;
   const { fcmToken } = req.body;
 
-  if (!fcmToken) {
+  if (typeof fcmToken!=='string' || !fcmToken.trim()) {
     return next(new AppError('FCM token is required', 400));
   }
 
   const User = require('../models/user');
+  // A shared phone should receive pushes only for its latest account.
+  await User.updateMany({_id:{$ne:userId},fcmTokens:fcmToken},{$pull:{fcmTokens:fcmToken}});
+  await User.updateMany({_id:{$ne:userId},fcmToken},{$unset:{fcmToken:1}});
   const user = await User.findByIdAndUpdate(
     userId,
     {
@@ -189,22 +192,18 @@ exports.testPushNotification = asyncHandler(async (req, res, next) => {
 // ✅ Get Notification & Push Subscriber Stats (for Admin)
 exports.getNotificationStats = asyncHandler(async (req, res, next) => {
   const User = require('../models/user');
-  const totalUsers = await User.countDocuments();
-  const totalCustomers = await User.countDocuments({ role: 'customer' });
-  const totalStoreOwners = await User.countDocuments({ role: 'storeOwner' });
-  const usersWithPush = await User.countDocuments({
-    $or: [
-      { fcmTokens: { $exists: true, $not: { $size: 0 } } },
-      { fcmToken: { $exists: true, $ne: null } }
-    ]
-  });
+  if (!['admin','superAdmin'].includes(req.user.role)) return next(new AppError('Admin only',403));
+  const active={status:{$ne:'suspended'},role:{$in:['customer','admin','superAdmin','delivery']}};
+  const [totalUsers,totalCustomers,usersWithPush]=await Promise.all([
+    User.countDocuments(active),User.countDocuments({...active,role:'customer'}),
+    User.countDocuments({...active,role:'customer',$or:[{'fcmTokens.0':{$exists:true}},{fcmToken:{$type:'string',$ne:''}}]})
+  ]);
 
   res.status(200).json({
     success: true,
     data: {
       totalUsers,
       totalCustomers,
-      totalStoreOwners,
       usersWithPush
     }
   });
@@ -212,10 +211,7 @@ exports.getNotificationStats = asyncHandler(async (req, res, next) => {
 
 // ✅ Admin Broadcast Push Notification (Swiggy / Zomato style customer engagement)
 exports.broadcastNotification = asyncHandler(async (req, res, next) => {
-  // Allow admin, superAdmin, or storeOwner
-  if (!['admin', 'superAdmin', 'storeOwner'].includes(req.user.role)) {
-    return next(new AppError('Only administrators or store managers can broadcast notifications', 403));
-  }
+  if (!['admin','superAdmin'].includes(req.user.role)) return next(new AppError('Admin only',403));
 
   const { title, message, url = '/homemade', targetRole = 'customer' } = req.body;
 
@@ -224,16 +220,11 @@ exports.broadcastNotification = asyncHandler(async (req, res, next) => {
   }
 
   const User = require('../models/user');
-  const { getAdmin, emitToRole, emitToAll } = require('../utils/firebase');
-
-  // Find target audience for in-app inbox records
-  const filter = {};
-  if (targetRole === 'customer') {
-    filter.role = { $in: ['customer', 'storeOwner'] };
-  } else if (targetRole !== 'all') {
-    filter.role = targetRole;
-  }
-  const users = await User.find(filter).select('_id email name role fcmTokens fcmToken');
+  const { getAdmin, emitToRole } = require('../utils/firebase');
+  if (!['customer','all'].includes(targetRole) || typeof title!=='string' || typeof message!=='string' ||
+      !title.trim() || !message.trim()) return next(new AppError('Check audience and message',400));
+  const roles=targetRole==='all'?['customer','admin','superAdmin','delivery']:['customer'];
+  const users=await User.find({role:{$in:roles},status:{$ne:'suspended'}}).select('_id fcmTokens fcmToken');
 
   if (users.length === 0) {
     return res.status(200).json({
@@ -258,26 +249,20 @@ exports.broadcastNotification = asyncHandler(async (req, res, next) => {
     createdAt: new Date()
   }));
 
-  try {
-    await Notification.insertMany(notificationDocs, { ordered: false });
-  } catch (dbErr) {
-    console.warn('Batch notification insert partial warning:', dbErr.message);
-  }
-
+  await Notification.insertMany(notificationDocs);
   // 2. Realtime Database Event for Active Browsers (triggers live toast + bell badge)
   const rtdbPayload = {
     id: `promo-${Date.now()}`,
-    orderId: `promo-${Date.now()}`,
+
     title,
     message,
     url: url || '/homemade',
-    type: 'order_created',
+    type: 'broadcast',
     createdAt: new Date().toISOString()
   };
 
   try {
-    emitToAll('new_notification', rtdbPayload);
-    emitToAll('new_order', rtdbPayload);
+    await Promise.allSettled(roles.map(role=>emitToRole(role,'new_notification',rtdbPayload)));
   } catch (rtdbErr) {
     console.warn('Broadcast RTDB emit warning:', rtdbErr.message);
   }
@@ -288,23 +273,6 @@ exports.broadcastNotification = asyncHandler(async (req, res, next) => {
     if (Array.isArray(u.fcmTokens)) allTokens.push(...u.fcmTokens);
     if (u.fcmToken) allTokens.push(u.fcmToken);
   });
-
-  // Always include all active subscribers so promo reaches every allowed device (including current admin/storeOwner)
-  try {
-    const allActiveUsers = await User.find({
-      $or: [
-        { fcmTokens: { $exists: true, $not: { $size: 0 } } },
-        { fcmToken: { $exists: true, $ne: null } }
-      ]
-    }).select('_id email role fcmTokens fcmToken');
-
-    allActiveUsers.forEach(u => {
-      if (Array.isArray(u.fcmTokens)) allTokens.push(...u.fcmTokens);
-      if (u.fcmToken) allTokens.push(u.fcmToken);
-    });
-  } catch (subErr) {
-    console.warn('Active subscriber token collection warning:', subErr.message);
-  }
 
   allTokens = [...new Set(allTokens.filter(Boolean))];
 
@@ -318,10 +286,7 @@ exports.broadcastNotification = asyncHandler(async (req, res, next) => {
       for (let i = 0; i < allTokens.length; i += batchSize) {
         const batchTokens = allTokens.slice(i, i + batchSize);
         const fcmPayload = {
-          notification: {
-            title,
-            body: message
-          },
+
           data: {
             title,
             body: message,
@@ -340,11 +305,12 @@ exports.broadcastNotification = asyncHandler(async (req, res, next) => {
         if (response.failureCount > 0) {
           const failedTokens = [];
           response.responses.forEach((resp, idx) => {
-            if (!resp.success) {
+            if (['messaging/invalid-registration-token','messaging/registration-token-not-registered'].includes(resp.error?.code)) {
               failedTokens.push(batchTokens[idx]);
             }
           });
           if (failedTokens.length > 0) {
+            await User.updateMany({fcmToken:{$in:failedTokens}},{$unset:{fcmToken:1}});
             await User.updateMany(
               { fcmTokens: { $in: failedTokens } },
               { $pullAll: { fcmTokens: failedTokens } }
@@ -353,13 +319,14 @@ exports.broadcastNotification = asyncHandler(async (req, res, next) => {
         }
       }
     } catch (fcmErr) {
+      pushFailureCount = allTokens.length - pushSuccessCount;
       console.error('Broadcast FCM push error:', fcmErr.message);
     }
   }
 
   res.status(200).json({
     success: true,
-    message: `Push notification dispatched! Sent to ${users.length} user bell inboxes & ${pushSuccessCount} mobile/desktop device(s).`,
+    message: `Inbox: ${users.length}. Push accepted: ${pushSuccessCount}. Failed: ${pushFailureCount}.`,
     data: {
       targetedUsers: users.length,
       deviceTokensTargeted: allTokens.length,

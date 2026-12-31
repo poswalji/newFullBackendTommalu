@@ -1,7 +1,6 @@
 const express = require('express');
 const router = express.Router();
 const menuItemController = require('../controllers/menuController');
-const storeOwnerController = require('../controllers/storeOwnerController');
 const orderController = require('../controllers/orderController');
 const dailyMenuController = require('../controllers/dailyMenuController');
 
@@ -18,7 +17,6 @@ const dailyMenuController = require('../controllers/dailyMenuController');
  *       200:
  *         description: List of stores returned successfully
  */
-router.get('/stores', storeOwnerController.getAllStores);
 
 // Get store menu (Customers ko menu dikhane ke liye)
 /**
@@ -37,7 +35,6 @@ router.get('/stores', storeOwnerController.getAllStores);
  *       200:
  *         description: Store menu returned successfully
  */
-router.get('/stores/:storeId/menu', menuItemController.getStoreMenu);
 
 // Search stores (Optional)
 /**
@@ -56,7 +53,6 @@ router.get('/stores/:storeId/menu', menuItemController.getStoreMenu);
  *       200:
  *         description: Stores matching search query
  */
-router.get('/stores/search', storeOwnerController.searchStores);
 
 // ✅ Public order tracking (for order confirmation page)
 /**

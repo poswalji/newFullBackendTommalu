@@ -996,9 +996,9 @@ async function finishMeal(checkout, paymentId, req, res) {
             { $push: { addresses: { street, city: 'Jaipur', pincode: '303002', label: 'Home' } } })
             .catch(err => console.error('Could not save delivery address', err.message));
     }
-    // Trigger Customer, Admin & Store Owner RTDB & FCM Notifications asynchronously
+    // Trigger Customer, Admin RTDB & FCM Notifications asynchronously
     // DO NOT await these so we don't block order creation
-    setTimeout(async () => {
+    const notify = (async () => {
         try {
             const firebase = require('../utils/firebase');
             const notificationService = require('../services/notificationService');
@@ -1074,7 +1074,7 @@ async function finishMeal(checkout, paymentId, req, res) {
                 ).catch(err => console.warn('Customer FCM push error:', err.message));
             }
 
-            // 2. NOTIFY ADMIN & STORE OWNER
+            // 2. NOTIFY ADMIN
             const payText = !finalPrice ? 'No balance due' : isOnline ? 'Paid (UPI Online)' : 'COD';
             const adminTitle = `🔔 New Tommalu Order (${payText})`;
             const adminBody = `Order #${orderNumber} • ₹${Math.round(finalPrice)} [${payText}] • ${customerName} (${area})`;
@@ -1082,7 +1082,7 @@ async function finishMeal(checkout, paymentId, req, res) {
             // Create in-app Notification in DB so it shows in Admin Bell Icon list
             try {
                 const adminUsers = await User.find({
-                    role: { $in: ['admin', 'superAdmin', 'storeOwner'] }
+                    status:{$ne:'suspended'}, role: { $in: ['admin', 'superAdmin'] }
                 }).select('_id');
 
                 if (adminUsers.length > 0) {
@@ -1113,7 +1113,7 @@ async function finishMeal(checkout, paymentId, req, res) {
             }
 
             // Realtime DB & FCM Push to Admin (Single event to prevent duplicate alerts)
-            firebase.emitToAdmin('new_order', orderPayload);
+            await firebase.emitToAdmin('new_order', orderPayload);
 
             await firebase.sendAdminPushNotification(adminTitle, adminBody, {
                 orderId: order._id.toString(),
@@ -1123,7 +1123,8 @@ async function finishMeal(checkout, paymentId, req, res) {
         } catch (err) {
             console.error("Failed to trigger RTDB/FCM notifications:", err);
         }
-    }, 0);
+    })();
+    try { require('@vercel/functions').waitUntil(notify); } catch { /* Long-running Node server */ }
 
     const isOnline = req.body.paymentMethod === 'online';
     res.status(201).json({
@@ -1152,7 +1153,7 @@ exports.getDashboardStats = catchAsync(async (req, res, next) => {
     // Fetch actual orders for detailed list:
     // We want orders that were placed today OR are still in an active/pending state from previous days.
     const dates = sales.dateFilter({startDate:todayStr,endDate:todayStr});
-    const open = ['Pending','Confirmed','OutForDelivery','preparing','ready','pending','confirmed','out_for_delivery'];
+    const open = ['assigned','accepted','picked_up','Pending','Confirmed','OutForDelivery','preparing','ready','pending','confirmed','out_for_delivery'];
     const match = { $or:[dates, {status:{ $in:open }}] };
     const orders = await Order.aggregate([
         ...sales.combined({$and:[sales.mealScope,match]},HomemadeFoodOrder,match),
@@ -1168,10 +1169,11 @@ exports.getDashboardStats = catchAsync(async (req, res, next) => {
     const todaysOrders = orders.filter(o => o.createdAt >= dates.createdAt.$gte &&
         o.createdAt < dates.createdAt.$lt && !['cancelled','rejected','failed','payment_failed','refund_completed','refund_initiated']
             .includes(String(o.status).toLowerCase()) && !['refunded','failed'].includes(o.paymentStatus));
-    let lunchCount = 0, dinnerCount = 0, lunchOrders = 0, dinnerOrders = 0, totalRevenue = 0;
+    let lunchCount = 0, dinnerCount = 0, lunchOrders = 0, dinnerOrders = 0, deliveredRevenue = 0, totalRevenue = 0;
     for (const o of todaysOrders) {
         const row = o.legacy ? normalizeLegacyOrder(o) : normalizeNewOrder(o);
-        totalRevenue += row.total ?? 0;
+        totalRevenue += Number(row.total || 0);
+        if (String(o.status).toLowerCase()==="delivered") deliveredRevenue += Number(row.total || 0);
         if (row.mealType.toLowerCase() === 'lunch') { lunchCount += row.quantity; lunchOrders++; }
         if (row.mealType.toLowerCase() === 'dinner') { dinnerCount += row.quantity; dinnerOrders++; }
     }
@@ -1208,7 +1210,7 @@ exports.getDashboardStats = catchAsync(async (req, res, next) => {
                 lunchOrders, dinnerOrders, dailyOrdersCount,
                 lunchCount: lunchCount,
                 dinnerCount: dinnerCount,
-                totalRevenue: totalRevenue
+                totalRevenue, deliveredRevenue
             },
             unifiedDelivery: {
                 dailyOrdersCount,

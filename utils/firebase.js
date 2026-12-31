@@ -115,12 +115,12 @@ exports.emitToAdmin = (event, data) => {
     const db = exports.getDB();
     const adminRef = db.ref('notifications/role:admin');
     const notificationRef = adminRef.push();
-    notificationRef.set({
+    return notificationRef.set({
       event,
       data: sanitizeForFirebase(data),
       timestamp: admin.database.ServerValue.TIMESTAMP,
       read: false
-    });
+    }).catch(err=>console.warn('Notification event failed',err.message));
   } catch (error) {
     console.warn('Firebase emit failed for admin:', error.message);
   }
@@ -131,12 +131,12 @@ exports.emitToRole = (role, event, data) => {
     const db = exports.getDB();
     const roleRef = db.ref(`notifications/role:${role}`);
     const notificationRef = roleRef.push();
-    notificationRef.set({
+    return notificationRef.set({
       event,
       data: sanitizeForFirebase(data),
       timestamp: admin.database.ServerValue.TIMESTAMP,
       read: false
-    });
+    }).catch(err=>console.warn('Notification event failed',err.message));
   } catch (error) {
     console.warn('Firebase emit failed for role:', error.message);
   }
@@ -181,9 +181,9 @@ exports.sendAdminPushNotification = async (title, body, dataPayload = {}) => {
     const adminInst = exports.getAdmin();
     // 1. Fetch all admins from MongoDB who have FCM tokens
     const User = require('../models/user');
-    // Include admin, superAdmin, supportAdmin, and storeOwner roles
+    // Include admin, superAdmin, supportAdmin roles
     const admins = await User.find({ 
-      role: { $in: ['admin', 'superAdmin', 'supportAdmin', 'storeOwner'] },
+      status:{$ne:'suspended'}, role: { $in: ['admin', 'superAdmin', 'supportAdmin'] },
       $or: [
         { fcmTokens: { $exists: true, $not: { $size: 0 } } },
         { fcmToken: { $exists: true, $ne: null } }

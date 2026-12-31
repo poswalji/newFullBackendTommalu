@@ -32,7 +32,7 @@ exports.registerUser = asyncHandler(async (req, res, next) => {
         name,
         email,
         password,
-        role: role || 'customer',
+        role: 'customer',
         emailVerified: false,
         verificationCode,
         verificationCodeExpires
@@ -91,6 +91,7 @@ exports.loginUser = asyncHandler(async (req, res, next) => {
         return next(new AppError('Incorrect email or password', 401));
     }
 
+    if (user.role==='storeOwner' || user.status==='suspended') return next(new AppError('Account unavailable',403));
     // ✅ Check if email is verified
     if (!user.emailVerified) {
         // Generate new verification code if expired
@@ -241,6 +242,7 @@ exports.googleAuth = asyncHandler(async (req, res, next) => {
             ]
         });
 
+        if (user?.role==='storeOwner' || user?.status==='suspended') return next(new AppError('Account unavailable',403));
         if (user) {
             console.log('✅ Existing user found:', user.email);
             // Update user data if needed
@@ -487,6 +489,7 @@ exports.refreshToken = asyncHandler(async (req, res, next) => {
         if (!decoded || decoded.type !== 'refresh') return next(new AppError('Invalid refresh token', 401));
 
         const user = await User.findById(decoded.id);
+        if (user?.role==='storeOwner' || user?.status==='suspended') return next(new AppError('Account unavailable',403));
         if (!user) return next(new AppError('User not found', 401));
 
         // Issue new access token and rotate refresh token

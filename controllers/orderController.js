@@ -335,11 +335,6 @@ exports.createOrder = asyncHandler(async (req, res, next) => {
     }
 
     // ✅ Send real-time notifications via Firebase Realtime Database
-    // Notify store owner about new order
-    notificationService.notifyStoreOwnerNewOrder(newOrder).catch(err => {
-        console.error('Error notifying store owner:', err);
-    });
-
     // Notify admin about new order
     notificationService.notifyAdminNewOrder(newOrder).catch(err => {
         console.error('Error notifying admin:', err);
@@ -514,30 +509,6 @@ exports.updateOrderStatus = asyncHandler(async (req, res, next) => {
     notificationService.notifyCustomerOrderUpdate(updatedOrder, status).catch(err => {
         console.error('Error notifying customer:', err);
     });
-
-    // Notify store owner about status update
-    try {
-        const store = await Store.findById(updatedOrder.storeId?._id || updatedOrder.storeId).populate('ownerId');
-        if (store && store.ownerId) {
-            notificationService.createNotification({
-                userId: store.ownerId._id || store.ownerId,
-                title: 'Order Status Updated',
-                message: `Order #${updatedOrder._id.toString().slice(-6)} status updated to ${status}`,
-                type: 'order_status_updated',
-                relatedId: updatedOrder._id,
-                relatedModel: 'Order',
-                metadata: {
-                    orderId: updatedOrder._id,
-                    status,
-                    storeId: updatedOrder.storeId?._id || updatedOrder.storeId
-                }
-            }).catch(err => {
-                console.error('Error creating store owner notification:', err);
-            });
-        }
-    } catch (err) {
-        console.error('Error notifying store owner:', err);
-    }
 
     // Notify admin about status update (for all statuses)
     try {
@@ -889,11 +860,6 @@ exports.createOrderFromCart = asyncHandler(async (req, res, next) => {
     await newOrder.populate('items.menuItemId', 'name');
 
     // ✅ Send real-time notifications via Firebase Realtime Database
-    // Notify store owner about new order
-    notificationService.notifyStoreOwnerNewOrder(newOrder).catch(err => {
-        console.error('Error notifying store owner:', err);
-    });
-
     // Notify admin about new order
     notificationService.notifyAdminNewOrder(newOrder).catch(err => {
         console.error('Error notifying admin:', err);
@@ -1017,25 +983,11 @@ exports.cancelOrder = asyncHandler(async (req, res, next) => {
     }
 
     // ✅ Send real-time notifications via Firebase Realtime Database
-    // Notify store owner about cancellation
-    const store = await Store.findById(order.storeId).populate('ownerId');
-    if (store && store.ownerId) {
-        notificationService.createNotification({
-            userId: store.ownerId._id || store.ownerId,
-            title: 'Order Cancelled',
-            message: `Order #${order._id.toString().slice(-6)} has been cancelled by customer`,
-            type: 'order_cancelled',
-            relatedId: order._id,
-            relatedModel: 'Order',
-            metadata: {
-                orderId: order._id,
-                cancellationReason,
-                finalPrice: order.finalPrice
-            }
-        }).catch(err => {
-            console.error('Error notifying store owner:', err);
-        });
-    }
+    const admins=await User.find({role:'admin',status:{$ne:'suspended'}}).select('_id');
+    await Promise.allSettled(admins.map(a=>notificationService.createNotification({
+        userId:a._id,title:'Order cancelled',message:'Customer cancelled #'+String(order._id).slice(-6).toUpperCase(),
+        type:'order_cancelled',relatedId:order._id,relatedModel:'Order',metadata:{url:'/admin/orders',orderId:order._id}
+    })));
 
     // Notify customer about cancellation
     notificationService.createNotification({
@@ -1125,17 +1077,7 @@ exports.getOrderById = asyncHandler(async (req, res, next) => {
     const isAdmin = req.user.role === 'admin';
     const isDelivery = req.user.role === 'delivery';
 
-    // Check if user is store owner of the order's store
-    let isStoreOwner = false;
-    if (req.user.role === 'storeOwner') {
-        const store = await Store.findOne({
-            _id: order.storeId,
-            ownerId: req.user._id
-        });
-        isStoreOwner = !!store;
-    }
-
-    if (!isOwner && !isAdmin && !isDelivery && !isStoreOwner) {
+    if (!isOwner && !isAdmin && !isDelivery) {
         return next(new AppError('Not authorized to view this order', 403));
     }
     res.status(200).json({
@@ -1151,7 +1093,7 @@ exports.getOrderById = asyncHandler(async (req, res, next) => {
             paymentStatus: order.paymentStatus,
             couponDiscount: order.couponDiscount,
             tokenDiscount: order.tokenDiscount,
-            deliveryCharge: (isStoreOwner && !isAdmin && !isOwner) ? undefined : order.deliveryCharge, // Hide from store owner only
+            deliveryCharge: order.deliveryCharge,
             finalPrice: order.finalPrice,
             deliveryAddress: order.deliveryAddress,
             status: order.status,
