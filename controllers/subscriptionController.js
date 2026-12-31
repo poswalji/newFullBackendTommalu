@@ -30,9 +30,9 @@ async function savePeriod(subscription, transaction) {
             if (prior && day(subscription.startDate)<=day(prior.endDate))
                 throw new AppError('Renewal cannot overlap the previous plan',409);
         }
-        if (subscription.pauseRequests.some(r=>r.status!=='rejected' &&
-            (day(r.date)<day(subscription.startDate) || day(r.date)>day(subscription.endDate))))
-            throw new AppError('A day off falls outside the revised dates',409);
+        const conflict=subscription.pauseRequests.find(r=>r.status!=='rejected' &&
+            (day(r.date)<day(subscription.startDate) || day(r.date)>day(subscription.endDate)));
+        if (conflict) throw new AppError('Include the day off on '+iso(conflict.date)+' in the date range.',409);
         await subscription.save({ session });
         const outside=[{dateString:{$lt:iso(subscription.startDate)}},{dateString:{$gt:iso(subscription.endDate)}}];
         if (subscription.planType!=='both') outside.push({slot:{$ne:subscription.planType}});
@@ -319,47 +319,49 @@ exports.getAllActiveSubscriptions = catchAsync(async (req, res, next) => {
     });
 });
 
-// Update Duration (Period)
-exports.updateSubscriptionPeriod = catchAsync(async (req, res, next) => {
-    const { id } = req.params;
-    const { startDate, endDate } = req.body;
+// Dates are inclusive calendar days. Approved leave extends the calendar span, not the paid duration.
+function applyDates(subscription, startDate, endDate) {
+    const start=startDate===undefined ? day(subscription.startDate) : calendar(startDate);
+    const end=endDate===undefined ? day(subscription.endDate) : calendar(endDate);
+    if (!Number.isFinite(start)||!Number.isFinite(end)||end<start)
+        throw new AppError('End date must be on or after the start date.',400);
+    const duration=1+(end-start)/DAY-(subscription.pausedDaysUsed||0);
+    if (duration<1) throw new AppError('Include at least one service day in addition to approved days off.',400);
+    subscription.startDate=new Date(start);
+    subscription.endDate=new Date(end+DAY-1);
+    subscription.duration=duration;
+}
+async function syncToday() {
+    try {
+        await require('../services/tiffinDeliveryService').generateDailyTiffinDeliveries();
+        return '';
+    } catch (e) {
+        console.error('Subscription delivery sync failed',e.message);
+        return 'Dates saved. Refresh Delivery to sync today’s stops.';
+    }
+}
 
-    const subscription = await Subscription.findById(id);
-    if (!subscription) return next(new AppError('Subscription not found', 404));
-
-    // Validation: Changes apply ONLY to future deliveries (Implied by logic, but we update the contract dates here)
-    // Past deliveries are in `daily_deliveries` (or orders) and won't be touched by this date change unless we regenerate.
-    // Important: We are NOT regenerating past here.
-
-    if (!startDate && !endDate) throw new AppError('Enter a start or end date',400);
-
-    // Check if dates are being provided
-    if (startDate) subscription.startDate = new Date(calendar(startDate));
-    if (endDate) subscription.endDate = new Date(calendar(endDate));
-
-    // Recalculate duration if both present or just for sanity
-    const start = new Date(subscription.startDate);
-    const end = new Date(subscription.endDate);
-    if (!Number.isFinite(+start) || !Number.isFinite(+end) || day(end) < day(start)) return next(new AppError('Invalid date range',400));
-    subscription.duration = Math.max(1,1 + (day(end) - day(start)) / DAY - subscription.pausedDaysUsed);
-    subscription.endDate = new Date(day(end) + DAY - 1);
-    await savePeriod(subscription);
-
-    // 🔔 Notification
-    notificationService.createNotification({
-        userId: subscription.userId,
-        title: 'Subscription Validity Updated',
-        message: `Your subscription validity has been updated till ${end.toDateString()}.`,
-        type: 'general',
-        relatedId: subscription._id,
-        relatedModel: 'Subscription'
+exports.updateSubscriptionPeriod = catchAsync(async (req,res)=>{
+    const {startDate,endDate}=req.body;
+    if (startDate===undefined && endDate===undefined) throw new AppError('Choose a start or end date',400);
+    const subscription=await mongoose.connection.transaction(async session=>{
+        const plan=await Subscription.findById(req.params.id).session(session);
+        if (!plan) throw new AppError('Subscription not found',404);
+        applyDates(plan,startDate,endDate);
+        await savePeriod(plan,session);
+        return plan;
     });
-
-    res.status(200).json({
-        success: true,
-        message: 'Subscription period updated',
-        data: subscription
-    });
+    const deliveryWarning=await syncToday();
+    if (subscription.userId) {
+        try {
+            await notificationService.createNotification({
+                userId:subscription.userId,title:'Subscription Validity Updated',
+                message:'Your subscription is valid from '+iso(subscription.startDate)+' to '+iso(subscription.endDate)+'.',
+                type:'general',relatedId:subscription._id,relatedModel:'Subscription'
+            });
+        } catch (e) { console.error('Subscription notification failed',e.message); }
+    }
+    res.status(200).json({success:true,message:'Subscription period updated',data:subscription,deliveryWarning});
 });
 
 // Update Price
@@ -525,13 +527,18 @@ exports.updateSubscriptionDetails = catchAsync(async (req, res, next) => {
     if (customerName) subscription.customerName = customerName.trim();
     if (mobileNumber) subscription.mobileNumber = mobileNumber.trim();
     if (deliveryAddress) {
-        subscription.deliveryAddress = {
-            street: deliveryAddress.street ? deliveryAddress.street.trim() : subscription.deliveryAddress.street,
-            landmark: deliveryAddress.landmark !== undefined ? deliveryAddress.landmark.trim() : subscription.deliveryAddress.landmark,
-            city: deliveryAddress.city ? deliveryAddress.city.trim() : subscription.deliveryAddress.city,
-            pincode: deliveryAddress.pincode ? String(deliveryAddress.pincode).trim() : subscription.deliveryAddress.pincode,
-            coordinates: deliveryAddress.coordinates || subscription.deliveryAddress.coordinates
-        };
+        // A date edit must preserve routing and optional GPS values, including absent coordinates.
+        for (const key of ['street','city','pincode','landmark','area']) {
+            const value=deliveryAddress[key];
+            if (value==null) continue;
+            const text=String(value).trim();
+            if (text || key==='landmark' || key==='area') subscription.set('deliveryAddress.'+key,text);
+        }
+        const coords=deliveryAddress.coordinates;
+        if (coords && Number.isFinite(coords.lat) && Number.isFinite(coords.lng)) {
+            subscription.set('deliveryAddress.coordinates.lat',coords.lat);
+            subscription.set('deliveryAddress.coordinates.lng',coords.lng);
+        }
     }
     if (quantity!==undefined && (!Number.isSafeInteger(Number(quantity)) || Number(quantity)<1))
         throw new AppError('Invalid quantity',400);
@@ -544,16 +551,10 @@ exports.updateSubscriptionDetails = catchAsync(async (req, res, next) => {
     if (price !== undefined && !isNaN(Number(price))) {
         subscription.price = Number(price);
     }
-    if (duration !== undefined && !isNaN(Number(duration))) {
-        subscription.duration = Math.max(1, Number(duration));
-    }
-    if (startDate) {
-        const s = new Date(calendar(startDate));
-        subscription.startDate = s;
-    }
-    if (endDate) {
-        const e = new Date(calendar(endDate)+DAY-1);
-        subscription.endDate = e;
+    if (startDate!==undefined || endDate!==undefined) {
+        applyDates(subscription,startDate,endDate);
+    } else if (duration!==undefined) {
+        applyDates(subscription,undefined,iso(day(subscription.startDate)+(Number(duration)+(subscription.pausedDaysUsed||0)-1)*DAY));
     }
     if (quantity !== undefined && !isNaN(Number(quantity))) {
         subscription.quantity = Math.max(1, Number(quantity));
@@ -581,16 +582,9 @@ exports.updateSubscriptionDetails = catchAsync(async (req, res, next) => {
         },{$set:details},{session});
     });
 
-    // Re-generate daily delivery records if active or paused
-    try {
-        const { generateDailyTiffinDeliveries } = require('../services/tiffinDeliveryService');
-        await generateDailyTiffinDeliveries();
-    } catch (e) {
-        console.error('Error re-generating deliveries after subscription edit:', e.message);
-    }
-
+    const deliveryWarning=await syncToday();
     res.status(200).json({
-        success: true,
+        success: true,deliveryWarning,
         message: 'Subscription details updated successfully',
         data: subscription
     });
