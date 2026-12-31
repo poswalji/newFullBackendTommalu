@@ -95,7 +95,7 @@ router.get('/categories', menuItemController.getAllCategories);
  */
 router.get('/homemade-food/todays-special', dailyMenuController.getTodayMenu);
 router.get('/homemade-food', dailyMenuController.getAllHomemadeFoods);
-router.post('/homemade-food/order', dailyMenuController.placeOrder);
+router.post('/homemade-food/order', require('../middleware/authMiddleware').protect, dailyMenuController.placeOrder);
 router.get('/homemade-food/order/track', dailyMenuController.trackOrder);
 
 module.exports = router;

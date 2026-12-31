@@ -2,17 +2,17 @@ const express = require('express');
 const router = express.Router();
 const dailyMenuController = require('../controllers/dailyMenuController');
 const subscriptionPlanController = require('../controllers/subscriptionPlanController');
-const { protect, restrictTo, isLoggedIn } = require('../middleware/authMiddleware'); // Assuming auth logic exists
+const { protect, restrictTo } = require('../middleware/authMiddleware'); // Assuming auth logic exists
 
-// Public Routes
+// Public menu and plans
 router.get('/today', dailyMenuController.getTodayMenu);
 router.get('/plans', subscriptionPlanController.getPlans);
-router.post('/plans/purchase', isLoggedIn, subscriptionPlanController.purchaseSubscription);
-router.post('/prepare', isLoggedIn, (req, res, next) => {
+router.post('/plans/purchase', protect, subscriptionPlanController.purchaseSubscription);
+router.post('/prepare', protect, (req, res, next) => {
     req.prepareMeal = true;
     next();
 }, dailyMenuController.placeOrder);
-router.post('/order', isLoggedIn, dailyMenuController.placeOrder);
+router.post('/order', protect, dailyMenuController.placeOrder);
 
 // Admin Routes (Protected)
 // Assuming 'storeOwner' or 'admin' role is required
