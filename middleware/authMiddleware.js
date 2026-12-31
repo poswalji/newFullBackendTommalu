@@ -19,6 +19,7 @@ exports.protect = asyncHandler(async (req, res, next) => {
     try {
         // 2) Verify token
         const decoded = jwt.verify(token, process.env.JWT_SECRET);
+        if (decoded.type) return next(new AppError("Please sign in again.",401));
 
         // 3) Check if user still exists
         const currentUser = await User.findById(decoded.id);
@@ -44,6 +45,7 @@ exports.isLoggedIn = asyncHandler(async (req, res, next) => {
     if (token) {
         try {
             const decoded = jwt.verify(token, process.env.JWT_SECRET);
+            if (decoded.type) return next(new AppError("Please sign in again.",401));
             const currentUser = await User.findById(decoded.id);
             if (currentUser && currentUser.role!=='storeOwner' && currentUser.status!=='suspended') {
                 req.user = currentUser;

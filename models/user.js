@@ -15,6 +15,7 @@ const userSchema = new mongoose.Schema({
     required: true,
     unique: true,
     lowercase: true,
+    get: value => typeof value === 'string' && value.endsWith('@accounts.invalid') ? '' : value,
     validate: [validator.isEmail, "Please enter a valid email"]
   },phone: {
   type: String,
@@ -32,11 +33,14 @@ const userSchema = new mongoose.Schema({
   },
 
 
+ verifiedMobile: String,
+ phoneAuthUid: {type:String, select:false},
+ lastPhoneAuth: {type:Number, select:false},
  password: {
     type: String,
     // ✅ CHANGE: Google users ke liye password optional
     required: function() {
-      return !this.googleId; // Google users ke liye password not required
+      return !this.googleId && !this.verifiedMobile; // Google users ke liye password not required
     },
     minlength: 6,
     select: false
@@ -158,7 +162,7 @@ userSchema.pre('save', async function(next) {
 
 // ✅ Instance method to check password
 userSchema.methods.correctPassword = async function(candidatePassword) {
-    return await bcrypt.compare(candidatePassword,this.password);
+    return !!this.password && typeof candidatePassword === "string" && await bcrypt.compare(candidatePassword,this.password);
 };
 
 // ✅ Instance method to generate JWT token
