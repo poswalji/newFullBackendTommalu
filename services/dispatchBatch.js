@@ -13,13 +13,13 @@ async function changeBatch(rows,mode,rider,confirm=false) {
   return mongoose.connection.transaction(async session=>{
     if (rider && !await require('../models/deliveryBoy').exists({_id:rider._id,isActive:true}).session(session))
       throw new AppError('This rider is inactive',409);
-    const pending = [];
+    const pending = [], defaults = [];
     let conflicts = 0;
     for (const [source,group] of groups) {
       if (!group.size) continue;
       const model = models[source];
       const docs = await model.find({_id:{$in:[...group.keys()]}})
-        .select('status assignedTo deliveryBoyId deliverySequence').session(session).lean();
+        .select('status assignedTo deliveryBoyId deliverySequence subscriptionId slot').session(session).lean();
       if (docs.length !== group.size) throw new AppError('Delivery not found. Refresh the list.',409);
       const operations = [];
       for (const doc of docs) {
@@ -33,6 +33,11 @@ async function changeBatch(rows,mode,rider,confirm=false) {
           if (!Number.isInteger(row.deliverySequence) || row.deliverySequence < 0)
             throw new AppError('Invalid route sequence',400);
           update.deliverySequence = row.deliverySequence;
+          // Only explicit route edits set recurring preferences. Assignment is day-specific.
+          if (tiffin && doc.subscriptionId && ['lunch','dinner'].includes(doc.slot)) {
+            defaults.push({updateOne:{filter:{_id:doc.subscriptionId},
+              update:{$set:{['routeSequence.'+doc.slot]:row.deliverySequence}}}});
+          }
         } else if (mode==='assign') {
           if (current && String(current)!==String(rider._id)) conflicts++;
           update.assignedTo=rider._id;
@@ -62,6 +67,7 @@ async function changeBatch(rows,mode,rider,confirm=false) {
       if (result.matchedCount!==operations.length) throw new AppError('Delivery changed. Refresh the list.',409);
       count+=result.matchedCount;
     }
+    if (defaults.length) await require('../models/subscriptionSchema').bulkWrite(defaults,{session});
     return {count};
   });
 }

@@ -75,6 +75,10 @@ const subscriptionSchema = new mongoose.Schema({
         type: String,
         default: 'Standard'
     },
+    routeSequence: {
+        lunch: { type: Number, min: 0 },
+        dinner: { type: Number, min: 0 }
+    },
     deliverySequence: {
         type: Number,
         default: 0

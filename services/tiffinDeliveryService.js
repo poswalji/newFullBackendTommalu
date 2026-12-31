@@ -40,7 +40,7 @@ async function generate(dateString) {
   await Area.seedDefaultAreas();
   const [subscriptions,existing,resolve] = await Promise.all([
     Subscription.find({status:'active',startDate:{$lt:until},endDate:{$gte:date}})
-      .select('userId customerName mobileNumber planType planName quantity rotiPreference deliveryAddress deliverySequence pauseRequests deliveryLogs').lean(),
+      .select('userId customerName mobileNumber planType planName quantity rotiPreference deliveryAddress deliverySequence routeSequence pauseRequests deliveryLogs').lean(),
     DailyDelivery.find({dateString}).select('subscriptionId slot status skippedBySchedule quantity rotiPreference deliveryAddress deliverySequence planName customerName mobileNumber').lean(),
     routeTable()
   ]);
@@ -68,12 +68,12 @@ async function generate(dateString) {
         assignedAt:assignedTo ? new Date():null, skippedBySchedule:false,area,
         planName:sub.planName || 'Daily Tiffin Plan',quantity,rotiPreference:sub.rotiPreference,
         menuItems:[{name:(sub.planName || 'Tiffin')+' ('+slot.toUpperCase()+')',quantity}],
-        deliveryAddress:sub.deliveryAddress, deliverySequence:sub.deliverySequence || 0};
+        deliveryAddress:sub.deliveryAddress, deliverySequence:sub.routeSequence?.[slot] ?? sub.deliverySequence ?? 0};
       if (prior && !prior.skippedBySchedule) {
         existingCount++;
         if (!['scheduled','pending','assigned','accepted'].includes(prior.status)) continue;
         // Update edited subscriber details without undoing dispatcher assignment or route changes.
-        const fields=['quantity','rotiPreference','deliveryAddress','deliverySequence','planName','customerName','mobileNumber'];
+        const fields=['quantity','rotiPreference','deliveryAddress','planName','customerName','mobileNumber'];
         if (fields.some(k=>JSON.stringify(prior[k])!==JSON.stringify(data[k]))) {
           const patch=Object.fromEntries(fields.map(k=>[k,data[k]]));
           patch.menuItems=data.menuItems;
