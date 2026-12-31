@@ -110,6 +110,8 @@ const OrderSchema = new mongoose.Schema({
     maxlength: [500, "Cancellation reason too long"]
   },
 
+  refundLock: {type:String,select:false},
+  refundAmount: {type:Number,min:0},
   // ✅ Payment tracking
   paymentMethod: {
     type: String,
@@ -118,7 +120,7 @@ const OrderSchema = new mongoose.Schema({
   },
   paymentStatus: {
     type: String,
-    enum: ['pending', 'paid', 'failed'],
+    enum: ['pending', 'paid', 'failed', 'refunded'],
     default: 'pending'
   },
   paymentId: {

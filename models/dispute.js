@@ -52,6 +52,12 @@ const disputeSchema = new mongoose.Schema({
     index: true
   },
   
+  refundRequest: {type:mongoose.Schema.Types.Mixed,select:false},
+  refund: {type:new mongoose.Schema({
+    state: {type:String,enum:['pending','completed','failed']},
+    channel: {type:String,enum:['manual','razorpay']},
+    amount: Number, reference: String
+  },{_id:false})},
   // Resolution
   resolution: {
     action: {
@@ -137,23 +143,20 @@ disputeSchema.methods.resolve = function(adminId, resolution) {
     resolvedBy: adminId,
     resolvedAt: new Date()
   };
-  this.addTimelineEntry('Dispute resolved', adminId, resolution.notes);
-  return this.save();
+  return this.addTimelineEntry('Dispute resolved', adminId, (resolution.notes || '').slice(0,500));
 };
 
 // Method to escalate
 disputeSchema.methods.escalate = function(adminId, notes) {
   this.status = 'escalated';
   this.priority = 'high';
-  this.addTimelineEntry('Dispute escalated', adminId, notes);
-  return this.save();
+  return this.addTimelineEntry('Dispute escalated', adminId, (notes || '').slice(0,500));
 };
 
 // Method to close dispute
 disputeSchema.methods.close = function(adminId, notes) {
   this.status = 'closed';
-  this.addTimelineEntry('Dispute closed', adminId, notes);
-  return this.save();
+  return this.addTimelineEntry('Dispute closed', adminId, (notes || '').slice(0,500));
 };
 
 module.exports = mongoose.model('Dispute', disputeSchema);

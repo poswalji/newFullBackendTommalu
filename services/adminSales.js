@@ -47,7 +47,7 @@ async function report(Order,Legacy,query) {
             code:{$toUpper:{$trim:{input:{$ifNull:['$promoCode','']}}}},
             saving:{$ifNull:['$discount',0]},
             tokens:{$ifNull:['$tokenDiscount',{$min:[{$ifNull:['$discount',0]},{$divide:[{$ifNull:['$tokensUsed',0]},10]}]}]},
-            net:{$ifNull:['$finalPrice',0]}, fee:{$ifNull:['$deliveryCharge',0]}
+            net:{$subtract:[{$ifNull:['$finalPrice',0]},{$ifNull:['$refundAmount',0]}]}, fee:{$ifNull:['$deliveryCharge',0]}
         }},
         {$set:{
             coupon:{$cond:[{$ne:['$code','']},{$ifNull:['$couponDiscount',{$max:[0,{$subtract:['$saving','$tokens']}]}]},0]},
@@ -60,7 +60,7 @@ async function report(Order,Legacy,query) {
             codes:[{$match:{code:{$ne:''}}},{$group:{_id:'$code',uses:{$sum:1},discount:{$sum:'$coupon'},
                 missing:{$sum:'$missing'},sales:{$sum:'$net'}}},{$sort:{uses:-1,_id:1}}],
             riders:[{$match:{paymentMethod:'cash_on_delivery'}},
-                {$group:{_id:'$assignedTo',orders:{$sum:1},expected:{$sum:'$net'},
+                {$group:{_id:'$assignedTo',orders:{$sum:1},expected:{$sum:{$ifNull:['$finalPrice',0]}},
                     received:{$sum:{$ifNull:['$cashHandover.amount',0]}}}},
                 {$lookup:{from:'deliveryboys',localField:'_id',foreignField:'_id',as:'rider'}},
                 {$project:{orders:1,expected:1,received:1,name:{$arrayElemAt:['$rider.name',0]}}},
