@@ -1158,7 +1158,7 @@ exports.listDisputes = asyncHandler(async (req, res, next) => {
     Dispute.find(filter)
       .populate('userId', 'name email phone')
       .populate('storeId', 'storeName')
-      .populate('orderId', 'status finalPrice')
+      .populate('orderId', 'orderNumber status finalPrice paymentMethod paymentStatus refundAmount')
       .populate('resolution.resolvedBy', 'name')
       .sort({ createdAt: -1 })
       .skip(skip)
@@ -1198,35 +1198,32 @@ exports.getDisputeById = asyncHandler(async (req, res, next) => {
 });
 
 // POST /api/admin/disputes/:id/resolve
-exports.resolveDispute = asyncHandler(async (req, res, next) => {
+exports.resolveDispute = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const { action, amount, notes } = req.body;
-  
-  const dispute = await Dispute.findById(id);
-  if (!dispute) {
-    return next(new AppError('Dispute not found', 404));
+  const { action, notes } = req.body;
+  if (!/^[a-f0-9]{24}$/i.test(id)) throw new AppError('Invalid ticket',400);
+  if (action !== 'refund_status' && (typeof notes !== 'string' || !notes.trim() || notes.length > 1000))
+    throw new AppError('Enter resolution notes up to 1000 characters.',400);
+  if (['refund_full','refund_partial','refund_status'].includes(action)) {
+    if (req.user.role !== 'admin' || req.user.adminRole === 'supportAdmin')
+      throw new AppError('Refund permission required.',403);
+    const refund = await require('../services/disputeRefund').run(id,req.body,req.user._id);
+    const data = await Dispute.findById(id).lean();
+    return res.status(refund.state === 'pending' ? 202 : 200).json({
+      success:true, data, message: refund.state === 'completed' ? 'Refund completed' :
+        refund.state === 'failed' ? 'Refund failed. The dispute is still open.' : 'Refund awaiting confirmation.'
+    });
   }
-  
-  const validActions = ['refund_full', 'refund_partial', 'store_action', 'no_action', 'other'];
-  if (!validActions.includes(action)) {
-    return next(new AppError('Invalid resolution action', 400));
-  }
-  
-  await dispute.resolve(req.user._id, { action, amount, notes });
-  
-  // If refund action, process refund
-  if (action === 'refund_full' || action === 'refund_partial') {
-    const payment = await Payment.findOne({ orderId: dispute.orderId });
-    if (payment) {
-      await payment.processRefund(notes || 'Dispute resolution');
-    }
-  }
-  
-  res.json({
-    success: true,
-    message: 'Dispute resolved successfully',
-    data: dispute
-  });
+  if (!['store_action','no_action','other'].includes(action) || req.body.amount != null)
+    throw new AppError('Invalid resolution action or amount.',400);
+  const data = await Dispute.findOneAndUpdate({
+    _id:id,status:{$in:['open','under_review','escalated']},'refund.state':{$ne:'pending'},'resolution.action':null
+  },{
+    $set:{status:'resolved',resolution:{action,notes:notes.trim(),resolvedAt:new Date(),resolvedBy:req.user._id}},
+    $push:{timeline:{action:'Dispute resolved',performedBy:req.user._id,notes:notes.slice(0,500)}}
+  },{new:true,runValidators:true});
+  if (!data) throw new AppError('Ticket already handled or refund pending. Refresh the ticket.',409);
+  res.json({success:true,message:'Dispute resolved',data});
 });
 
 // POST /api/admin/disputes/:id/escalate
@@ -1234,13 +1231,14 @@ exports.escalateDispute = asyncHandler(async (req, res, next) => {
   const { id } = req.params;
   const { notes } = req.body;
   
-  const dispute = await Dispute.findById(id);
-  if (!dispute) {
-    return next(new AppError('Dispute not found', 404));
-  }
-  
-  await dispute.escalate(req.user._id, notes);
-  
+  const dispute = await Dispute.findOneAndUpdate({
+    _id:id,'refund.state':{$ne:'pending'},status:{$nin:['closed','resolved','rejected']}
+  },{
+    $set:{status:'escalated',priority:'high'},
+    $push:{timeline:{action:'Dispute escalated',performedBy:req.user._id,notes}}
+  },{new:true,runValidators:true});
+  if (!dispute) throw new AppError('Ticket unavailable or refund pending.',409);
+
   res.json({
     success: true,
     message: 'Dispute escalated',
@@ -1253,13 +1251,14 @@ exports.closeDispute = asyncHandler(async (req, res, next) => {
   const { id } = req.params;
   const { notes } = req.body;
   
-  const dispute = await Dispute.findById(id);
-  if (!dispute) {
-    return next(new AppError('Dispute not found', 404));
-  }
-  
-  await dispute.close(req.user._id, notes);
-  
+  const dispute = await Dispute.findOneAndUpdate({
+    _id:id,'refund.state':{$ne:'pending'},status:{$nin:['closed']}
+  },{
+    $set:{status:'closed'},
+    $push:{timeline:{action:'Dispute closed',performedBy:req.user._id,notes}}
+  },{new:true,runValidators:true});
+  if (!dispute) throw new AppError('Ticket unavailable or refund pending.',409);
+
   res.json({
     success: true,
     message: 'Dispute closed',

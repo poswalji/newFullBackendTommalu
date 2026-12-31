@@ -88,6 +88,8 @@ exports.updatePaymentStatus = asyncHandler(async (req, res, next) => {
     return next(new AppError('Payment not found', 404));
   }
   
+  if (payment.refundAmount || payment.refundStatus === 'processing')
+    throw new AppError('Payment has a refund. Check the payment record.',409);
   // Update payment status
   payment.status = status;
   if (transactionId) payment.transactionId = transactionId;
@@ -118,6 +120,9 @@ exports.updatePaymentStatus = asyncHandler(async (req, res, next) => {
 // ✅ Process refund
 exports.processRefund = asyncHandler(async (req, res, next) => {
   const { paymentId } = req.params;
+  // This legacy endpoint only records full cancellations. Never silently promote a partial request.
+  if (['amount','refundAmount','action','refundMode','partial'].some(key => key in req.body))
+    throw new AppError('Use the order dispute to refund a specific amount.',400);
   const { reason, refundTransactionId } = req.body;
   
   const payment = await Payment.findById(paymentId);

@@ -79,6 +79,7 @@ const paymentSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.Mixed
   },
   
+  refundType: {type:String, enum:['full','partial']},
   // Refund Details
   refundAmount: {
     type: Number,
@@ -151,6 +152,9 @@ paymentSchema.methods.markEligibleForPayout = function() {
 
 // Method to process refund
 paymentSchema.methods.processRefund = function(reason) {
+  if (this.refundAmount || this.refundStatus === 'processing') {
+    throw new (require('../utils/appError'))('Check the existing refund first.',409);
+  }
   this.refundStatus = 'initiated';
   this.refundAmount = this.amount;
   this.refundReason = reason;
