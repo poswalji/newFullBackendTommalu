@@ -17,6 +17,7 @@ const subscriptionSchema = new mongoose.Schema({
     deliveryAddress: {
         street: { type: String, required: true },
         landmark: String,
+        area: String,
         city: { type: String, required: true },
         pincode: { type: String, required: true },
         coordinates: {
@@ -31,6 +32,10 @@ const subscriptionSchema = new mongoose.Schema({
     },
     renewedFrom: { type: mongoose.Schema.Types.ObjectId, ref: 'Subscription', index: true },
     renewedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'Subscription' },
+    manualRequest: { type:String, select:false },
+    manualFingerprint: { type:String, select:false },
+    manualChannel: String,
+    amountReceived: Number,
     paymentMethod: String,
     paymentStatus: String,
     razorpayOrderId: String,
