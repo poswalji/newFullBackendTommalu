@@ -156,6 +156,7 @@ const normalizeNewOrder = (o) => {
         _id: o._id, // frontend expects _id
         id: o._id,
         source: 'new',
+        orderChannel: o.metadata?.orderSource === 'call' ? 'call' : o.source === 'whatsapp_manual' ? 'whatsapp' : 'website',
         ...bill(o),
         orderNumber: o.orderNumber || o._id.toString().slice(-6).toUpperCase(),
         customer: {

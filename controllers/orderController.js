@@ -1571,61 +1571,8 @@ exports.updateDeliveryOrderStatus = asyncHandler(async (req, res, next) => {
 });
 
 // ✅ ADMIN: Add manual WhatsApp order
-exports.addManualWhatsAppOrder = asyncHandler(async (req, res, next) => {
-    const { 
-        customerName, 
-        phone, 
-        street, 
-        city, 
-        pincode, 
-        area, 
-        items, 
-        finalPrice, 
-        timeSlot, 
-        isSubscription 
-    } = req.body;
-
-    // Validation: finalPrice can be 0 if it's a subscription, but otherwise should be present
-    if (!customerName || !phone || !street || !city || !pincode || 
-        (finalPrice === undefined || finalPrice === null || (finalPrice === 0 && !isSubscription && isSubscription !== 'true'))) {
-        return next(new AppError('Missing required fields for manual order. Please provide all details and price.', 400));
-    }
-
-    const store = await Store.findOne({ category: 'Homemade Food' }) || await Store.findOne();
-    if (!store) {
-        return next(new AppError('No store found to assign the order', 404));
-    }
-
-    const route = await require('../services/deliveryRouting').routeOrder({street,city,pincode},timeSlot,area);
-
-    const newOrder = await Order.create({
-        storeId: store._id,
-        deliveryAddress: {
-            street,
-            city,
-            pincode,
-            label: 'Other'
-        },
-        items: Array.isArray(items) ? items : [{ itemName: items, quantity: 1, itemPrice: finalPrice }],
-        finalPrice: isSubscription ? 0 : finalPrice,
-        status: 'Confirmed',
-        ...route,
-        assignedAt:route.assignedTo ? new Date():undefined,
-        timeSlot: timeSlot ? String(timeSlot).toLowerCase() : null,
-        source: 'whatsapp_manual',
-        isSubscription: isSubscription === true || isSubscription === 'true',
-        metadata: {
-            customerName,
-            customerPhone: phone,
-            manualOrder: true
-        }
-    });
-
-    res.status(201).json({
-        success: true,
-        data: newOrder
-    });
-});
+exports.addManualWhatsAppOrder = (req, res, next) =>
+    require('./dailyMenuController').createManualOrder(req, res, next);
 function keepAlive(task) {
     try { require('@vercel/functions').waitUntil(task); } catch { /* Standard Node server */ }
 }

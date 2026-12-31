@@ -43,6 +43,8 @@ router.get('/analytics', dailyMenuController.getAnalytics);
 
 // Orders
 router.get('/orders', dailyMenuController.getAllOrders);
+router.get('/orders/manual/options', dailyMenuController.manualOptions);
+router.post('/orders/manual/customer', dailyMenuController.manualCustomer);
 router.post('/orders/manual', dailyMenuController.createManualOrder); // Manual WhatsApp/Offline Single Order
 router.get('/orders/:id', dailyMenuController.getOrderById);
 router.patch('/orders/:id/status', dailyMenuController.updateOrderStatus);
