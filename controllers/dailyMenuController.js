@@ -1136,8 +1136,8 @@ exports.getDashboardStats = catchAsync(async (req, res, next) => {
     const dates = sales.dateFilter({startDate:todayStr,endDate:todayStr});
     const open = ['assigned','accepted','picked_up','Pending','Confirmed','OutForDelivery','preparing','ready','pending','confirmed','out_for_delivery'];
     const match = { $or:[dates, {status:{ $in:open }}] };
-    const deliveries = DailyDelivery.find({ dateString: todayStr, status:{$ne:"skipped"} })
-        .select('status assignedTo').lean().exec().catch(e => {
+    const deliveries = Promise.resolve(DailyDelivery.find({ dateString: todayStr, status:{$ne:"skipped"} })
+        .lean()).catch(e => {
             console.error("Error querying daily deliveries in dashboard stats:", e);
             return [];
         });
