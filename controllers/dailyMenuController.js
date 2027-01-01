@@ -1136,6 +1136,11 @@ exports.getDashboardStats = catchAsync(async (req, res, next) => {
     const dates = sales.dateFilter({startDate:todayStr,endDate:todayStr});
     const open = ['assigned','accepted','picked_up','Pending','Confirmed','OutForDelivery','preparing','ready','pending','confirmed','out_for_delivery'];
     const match = { $or:[dates, {status:{ $in:open }}] };
+    const deliveries = Promise.resolve(DailyDelivery.find({ dateString: todayStr, status:{$ne:"skipped"} })
+        .lean()).catch(e => {
+            console.error("Error querying daily deliveries in dashboard stats:", e);
+            return [];
+        });
     const orders = await Order.aggregate([
         ...sales.combined({$and:[sales.mealScope,match]},HomemadeFoodOrder,match),
         {$sort:{createdAt:-1}}
@@ -1160,12 +1165,7 @@ exports.getDashboardStats = catchAsync(async (req, res, next) => {
     }
 
     // Fetch today's tiffin deliveries (without double counting revenue)
-    let tiffinsToday = [];
-    try {
-        tiffinsToday = await DailyDelivery.find({ dateString: todayStr, status:{$ne:"skipped"} }).lean();
-    } catch (e) {
-        console.error("Error querying daily deliveries in dashboard stats:", e);
-    }
+    const tiffinsToday = await deliveries;
 
     const tiffinDeliveriesCount = tiffinsToday.length;
     const dailyOrdersCount = todaysOrders.length;

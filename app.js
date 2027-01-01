@@ -77,6 +77,7 @@ app.use(cors({
     callback(new Error('Not allowed by CORS'));
   },
   credentials: true,
+  maxAge: 600,
   allowedHeaders: ['Content-Type', 'Authorization']
 }));
 
@@ -92,7 +93,7 @@ if (process.env.NODE_ENV !== 'production') {
     }
   }));
 } else {
-  app.use(morgan('combined', {
+  app.use(morgan(':method :url :status :response-time ms :res[content-length]', {
     stream: {
       write: (message) => logger.http(message.trim())
     }
@@ -172,7 +173,9 @@ app.use(async (req, res, next) => {
   }
 
   try {
+    const start = performance.now();
     await connectDB();
+    res.setHeader('Server-Timing', 'dbconnect;dur=' + (performance.now() - start).toFixed(1));
     next();
   } catch (err) {
     next(err);

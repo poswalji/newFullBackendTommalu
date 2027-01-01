@@ -484,6 +484,7 @@ exports.getHomepageReviews = asyncHandler(async (req, res) => {
     } }
   ]);
   const summary = result.summary[0];
+  res.set('Cache-Control', 'public, max-age=0, s-maxage=30');
   res.status(200).json({ success: true, data: {
     average: summary ? Math.round(summary.average * 10) / 10 : null,
     count: summary?.count || 0,

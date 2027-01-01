@@ -16,12 +16,13 @@ exports.getPlans = catchAsync(async (req, res, next) => {
             // { $or: [{ startDate: ... }] }, // REMOVED: Allow future plans to be seen/subscribed
             { $or: [{ endDate: { $exists: false } }, { endDate: null }, { endDate: { $gte: now } }] }
         ]
-    });
+    }).lean();
 
+    res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=15');
     res.status(200).json({
         success: true,
         count: plans.length,
-        data: plans.map(plan=>publicPlan(plan.toObject()))
+        data: plans.map(publicPlan)
     });
 });
 
