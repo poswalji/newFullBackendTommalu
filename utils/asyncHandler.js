@@ -14,7 +14,8 @@ const asyncHandler = (fn) => (req, res, next) => {
       ip: req.ip || req.connection?.remoteAddress,
       userAgent: req.get('user-agent'),
       userId: req.user?._id || 'anonymous',
-      body: req.body ? JSON.stringify(req.body).substring(0, 500) : undefined, // Limit body size
+      body: req.body && !['monthlySalary','joiningDate','password'].some(key => Object.hasOwn(req.body,key))
+        ? JSON.stringify(req.body).substring(0, 500) : undefined,
       params: req.params,
       query: req.query,
       timestamp: new Date().toISOString(),
