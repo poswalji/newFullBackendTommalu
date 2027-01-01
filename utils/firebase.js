@@ -214,6 +214,8 @@ exports.sendAdminPushNotification = async (title, body, dataPayload = {}) => {
       stringifiedData[k] = String(dataPayload[k] ?? '');
     });
 
+    const incoming = stringifiedData.type === 'new_order' && !!stringifiedData.orderId;
+    if (incoming) stringifiedData.alertSentAt = String(Date.now());
     const collapseTag = stringifiedData.orderId ? `order-${stringifiedData.orderId}` : (stringifiedData.type || 'tommalu-admin-alert');
 
     const message = {
@@ -224,13 +226,17 @@ exports.sendAdminPushNotification = async (title, body, dataPayload = {}) => {
       data: stringifiedData,
       tokens: tokens,
       webpush: {
+        ...(incoming ? { headers: { Urgency: 'high' } } : {}),
         notification: {
           title: title,
           body: body,
           icon: '/icons/icon-192x192.png',
           badge: '/icons/icon-192x192.png',
-          tag: collapseTag,
-          renotify: false
+          tag: incoming ? 'admin-new-' + stringifiedData.orderId : collapseTag,
+          renotify: false,
+          ...(incoming ? {
+            silent: false, requireInteraction: true, vibrate: [400, 150, 400, 150, 600]
+          } : {})
         },
         fcmOptions: {
           link: new URL(stringifiedData.url || '/admin/orders','https://tommalu.com').href
