@@ -15,6 +15,7 @@ const Month = mongoose.model(
       revision: Number,
       base: Number,
       attendance: mongoose.Schema.Types.Mixed,
+      markedAt: mongoose.Schema.Types.Mixed,
       entries: [
         {
           kind: String,
@@ -49,59 +50,75 @@ const conflict = () => {
   );
 };
 
-async function counts(assignedTo, month, today) {
-  const start = new Date(month + '-01T00:00:00+05:30');
-  const next = new Date(month + '-01T00:00:00Z');
-  next.setUTCMonth(next.getUTCMonth() + 1);
-  const end = new Date(+next - 19800000);
-  const range = { $gte: start, $lt: end };
-  const match = { assignedTo, status: { $in: ['Delivered', 'delivered'] } };
-  // Older rows may only have a creation/service date.
-  const [orders, legacy, tiffins] = await Promise.all([
-    Order.find({
-      ...match,
-      isSubscription: { $ne: true },
-      $or: [
-        { deliveredTime: range },
-        { deliveredTime: null, createdAt: range },
-      ],
-    })
-      .select('deliveredTime createdAt')
-      .lean(),
-    HomemadeFoodOrder.find({
-      ...match,
-      $or: [{ deliveredAt: range }, { deliveredAt: null, createdAt: range }],
-    })
-      .select('deliveredAt createdAt')
-      .lean(),
-    DailyDelivery.find({
-      ...match,
-      $or: [
-        { deliveredAt: range },
-        {
-          deliveredAt: null,
-          dateString: {
-            $gte: month + '-01',
-            $lt: next.toISOString().slice(0, 10),
-          },
+const shiftDay = (date, n) =>
+  new Date(Date.parse(date) + n * 86400000).toISOString().slice(0, 10);
+function offset(month, n) {
+  const d = new Date(month + '-01');
+  d.setUTCMonth(d.getUTCMonth() + n);
+  return d.toISOString().slice(0, 7);
+}
+function boundary(month, anchor) {
+  const last = shiftDay(offset(month, 1) + '-01', -1);
+  return [last, month + '-' + anchor].sort()[0];
+}
+
+// The delivered record is the attendance source. No second write in the delivery transaction.
+// Group in Mongo so even a long uninterrupted streak only returns one row per day.
+async function counts(assignedTo, from, until) {
+  const range = {
+    $gte: new Date(from + 'T00:00:00+05:30'),
+    $lt: new Date(until + 'T00:00:00+05:30'),
+  };
+  function daily(Model, field, tiffin = false) {
+    const fallback = tiffin
+      ? { dateString: { $gte: from, $lt: until } }
+      : { createdAt: range };
+    const day = (value) => ({
+      $dateToString: { date: value, format: '%Y-%m-%d', timezone: '+05:30' },
+    });
+    return Model.aggregate([
+      {
+        $match: {
+          assignedTo,
+          status: { $in: ['Delivered', 'delivered'] },
+          ...(Model === Order ? { isSubscription: { $ne: true } } : {}),
+          $or: [{ [field]: range }, { [field]: null, ...fallback }],
         },
-      ],
-    })
-      .select('deliveredAt dateString')
-      .lean(),
+      },
+      {
+        $group: {
+          _id: {
+            $ifNull: [
+              day('$' + field),
+              tiffin ? '$dateString' : day('$createdAt'),
+            ],
+          },
+          n: { $sum: 1 },
+        },
+      },
+    ]);
+  }
+  const rows = await Promise.all([
+    daily(Order, 'deliveredTime'),
+    daily(HomemadeFoodOrder, 'deliveredAt'),
+    daily(DailyDelivery, 'deliveredAt', true),
   ]);
   const result = {};
-  for (const row of [...orders, ...legacy, ...tiffins]) {
-    const time = row.deliveredTime || row.deliveredAt || row.createdAt;
-    const day = time ? ist(time) : row.dateString;
-    if (day <= today && day.startsWith(month))
-      result[day] = (result[day] || 0) + 1;
-  }
+  for (const { _id, n } of rows.flat())
+    if (validDate(_id)) result[_id] = (result[_id] || 0) + n;
   return result;
 }
 
 function summary(record, orders) {
-  const { revision, base, attendance } = record;
+  const { revision, base } = record;
+  const attendance = { ...record.attendance };
+  const automatic = [];
+  for (const date of Object.keys(orders)) {
+    if (!attendance[date] || attendance[date] === 'Unmarked') {
+      attendance[date] = 'Present';
+      automatic.push(date);
+    }
+  }
   const present = Object.values(attendance).filter(
     (s) => s === 'Present',
   ).length;
@@ -145,6 +162,7 @@ function summary(record, orders) {
     base,
     attendance,
     present,
+    automatic,
     bonusDates,
     bonus,
     incentive,
@@ -155,7 +173,7 @@ function summary(record, orders) {
   };
 }
 
-function change(record, body, by, month, today, joiningDate, orders) {
+function change(record, body, by, start, today, end, orders) {
   const { revision, kind, date, status, amount, note = '', id } = body;
   if (revision !== record.revision) conflict();
   if (kind === 'Void') {
@@ -169,16 +187,14 @@ function change(record, body, by, month, today, joiningDate, orders) {
     if (
       !validDate(date) ||
       date > today ||
-      date < joiningDate ||
-      (kind !== 'Salary' && !date.startsWith(month)) ||
-      date < month + '-01'
+      date < start ||
+      (kind !== 'Salary' && date > end)
     )
       invalid('Check date and joining date');
     if (kind === 'Attendance') {
       if (!['Present', 'Absent', 'Leave', 'Unmarked'].includes(status))
         invalid('Invalid attendance');
-      if (status === 'Unmarked') delete record.attendance[date];
-      else record.attendance[date] = status;
+      record.attendance[date] = status;
       return;
     }
   }
@@ -212,13 +228,13 @@ function change(record, body, by, month, today, joiningDate, orders) {
 const handler = (self) =>
   wrap(async (req, res) => {
     res.set('Cache-Control', 'private, no-store');
-    const { month } = req.params;
+    let { month } = req.params;
     const today = ist(new Date());
     const id = self ? req.deliveryBoy._id : req.params.id;
     if (
       !mongoose.isObjectIdOrHexString(id) ||
-      !/^20\d\d-(0[1-9]|1[0-2])$/.test(month) ||
-      month > today.slice(0, 7)
+      (month !== 'current' &&
+        (!/^20\d\d-(0[1-9]|1[0-2])$/.test(month) || month > today.slice(0, 7)))
     )
       invalid('Invalid rider or month');
     const rider = await Rider.findById(id)
@@ -226,54 +242,101 @@ const handler = (self) =>
       .lean();
     if (!rider || (self && !rider.isActive))
       throw new AppError('Rider unavailable', 404);
-    const key = rider._id + '-' + month;
-    const [saved, orders, history] = await Promise.all([
-      Month.findById(key).lean(),
-      counts(rider._id, month, today),
-      Month.find({ _id: { $gte: rider._id + '-', $lt: key } })
-        .select('attendance')
+
+    const anchor = rider.joiningDate?.slice(-2) || '01';
+    const now = today.slice(0, 7);
+    const current = boundary(now, anchor) > today ? offset(now, -1) : now;
+    if (month === 'current') month = current;
+    const start = boundary(month, anchor);
+    const end = shiftDay(boundary(offset(month, 1), anchor), -1);
+    const beforeJoin = !!rider.joiningDate && start < rider.joiningDate;
+    if (start > today) invalid('Cycle has not started');
+    const prefix = rider._id + '-';
+    const key = prefix + month;
+    const from = rider.joiningDate || '2000-01-01';
+    const until = shiftDay(end < today ? end : today, 1);
+    const [records, delivered] = await Promise.all([
+      Month.find({ _id: { $gte: prefix, $lte: prefix + offset(month, 1) } })
+        .sort({ _id: 1 })
         .lean(),
+      beforeJoin ? {} : counts(rider._id, from, until),
     ]);
-    const beforeJoin =
-      rider.joiningDate && month < rider.joiningDate.slice(0, 7);
-    const record = saved || {
-      _id: key,
-      revision: 0,
-      attendance: {},
-      entries: [],
+    const saved = records.find((r) => r._id === key);
+    const inCycle = (d) => d >= start && d < until;
+    const orders = {},
+      previous = {},
+      attendance = {};
+    for (const [day, count] of Object.entries(delivered)) {
+      if (inCycle(day)) orders[day] = count;
+      else if (day < start) previous[day] = 'Present';
+    }
+    // Existing attendance and advances belong to their actual dates. Salary payments
+    // stay attached to the selected statement, including payments made in arrears.
+    const entries = [],
+      owners = new Map();
+    for (const row of records) {
+      for (const e of row.entries) {
+        if (e.kind === 'Salary' ? row._id === key : inCycle(e.date)) {
+          entries.push(e);
+          owners.set(String(e._id), row);
+        }
+      }
+    }
+    // Apply the newest manual correction last. Unmarked restores automatic credit.
+    const latest = {};
+    for (const row of records) {
+      for (const [day, status] of Object.entries(row.attendance || {})) {
+        const stamp = row.markedAt?.[day] || 0;
+        if (day < from || day >= until || latest[day] > stamp) continue;
+        latest[day] = stamp;
+        if (inCycle(day)) attendance[day] = status;
+        else
+          previous[day] =
+            status === 'Unmarked' && delivered[day] ? 'Present' : status;
+      }
+    }
+    const record = {
+      revision: saved?.revision || 0,
       base:
-        beforeJoin || rider.monthlySalary == null
+        saved?.base ??
+        (beforeJoin || rider.monthlySalary == null
           ? null
-          : Math.round(rider.monthlySalary * 100),
+          : Math.round(rider.monthlySalary * 100)),
+      entries,
+      attendance,
+      previous,
     };
-    record.previous = Object.assign(
-      {},
-      ...history.map((row) => row.attendance),
-    );
     if (req.method === 'POST') {
-      if (beforeJoin) invalid('Before joining month');
+      if (beforeJoin) invalid('Before joining date');
+      if (
+        (anchor !== '01' || req.body?.cycleStart) &&
+        req.body?.cycleStart !== start
+      )
+        conflict();
       if (!saved && req.body?.baseSeen !== record.base) conflict();
-      change(
-        record,
-        req.body || {},
-        req.user._id,
-        month,
-        today,
-        rider.joiningDate || '',
-        orders,
-      );
-      const { base, attendance, entries, revision } = record;
+      const body = req.body || {};
+      change(record, body, req.user._id, start, today, end, orders);
+      const owner = body.kind === 'Void' ? owners.get(body.id) : saved;
+      const target = owner?._id || key;
+      const revision = owner?.revision || 0;
+      const updates = { updatedBy: req.user._id };
+      if (target === key) {
+        updates.base = record.base;
+        if (body.kind === 'Attendance') {
+          updates['attendance.' + body.date] = body.status;
+          updates['markedAt.' + body.date] = Date.now();
+        }
+      }
+      const op = { $set: updates, $inc: { revision: 1 } };
+      if (body.kind === 'Void') updates.entries = owner.entries;
+      else if (body.kind !== 'Base' && body.kind !== 'Attendance')
+        op.$push = { entries: record.entries.at(-1) };
       try {
-        const result = await Month.updateOne(
-          { _id: key, revision },
-          {
-            $set: { base, attendance, entries, updatedBy: req.user._id },
-            $inc: { revision: 1 },
-          },
-          { upsert: !saved },
-        );
+        const result = await Month.updateOne({ _id: target, revision }, op, {
+          upsert: !owner,
+        });
         if (!result.matchedCount && !result.upsertedCount) conflict();
-        record.revision++;
+        if (target === key) record.revision++;
       } catch (e) {
         if (e.code === 11000) conflict();
         throw e;
@@ -284,6 +347,10 @@ const handler = (self) =>
       data: {
         ...summary(record, orders),
         today,
+        month,
+        current,
+        start,
+        end,
         joiningDate: rider.joiningDate,
       },
     });
