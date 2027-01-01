@@ -6,6 +6,7 @@ const { protect, restrictTo } = require('../middleware/authMiddleware');
 
 // Public route for delivery boy login
 router.post('/login', deliveryBoyController.loginDeliveryBoy);
+router.get('/me', require('../middleware/authMiddleware').protectDelivery, deliveryBoyController.myProfile);
 
 // All routes below are protected and restricted to admin
 router.use(protect);

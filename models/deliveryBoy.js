@@ -2,6 +2,10 @@ const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 
 const DeliveryBoySchema = new mongoose.Schema({
+  joiningDate: { type: String, select: false },
+  monthlySalary: { type: Number, min: 0, select: false },
+  shift: { type: String, enum: ['Lunch','Dinner','Both'], select: false },
+  employmentStatus: { type: String, enum: ['Active','On leave','Inactive','Left'], select: false },
   name: {
     type: String,
     required: [true, 'Please provide a name'],
