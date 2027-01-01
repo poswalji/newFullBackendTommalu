@@ -310,7 +310,7 @@ exports.googleAuth = asyncHandler(async (req, res, next) => {
 
 // ✅ Get current user profile
 exports.getMe = asyncHandler(async (req, res, next) => {
-    const user = await User.findById(req.user._id);
+    const user = req.user;
     if (!user) return next(new AppError('User not found', 404));
     res.status(200).json({
         success: true,
