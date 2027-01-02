@@ -1,7 +1,7 @@
 // Monetary inputs are rupees. Round fractional meal shares once per day.
 const paise = n => Math.max(0, Math.round(Number(n || 0) * 100));
 const lower = value => String(value || '').toLowerCase();
-const inDay = (date, range) => date >= range.$gte && date < range.$lt;
+const inDay = (date, range) => date != null && (!range.$gte || date >= range.$gte) && (!range.$lt || date < range.$lt);
 
 function dashboardSales(orders, deliveries, plans, day, range) {
     let regular = 0, tiffin = 0, meals = 0, missing = 0;
@@ -29,7 +29,9 @@ function dashboardSales(orders, deliveries, plans, day, range) {
     }
     const seen = new Set();
     for (const d of deliveries) {
-        if (d.status !== 'delivered' || (d.deliveredAt ? !inDay(d.deliveredAt,range) : d.dateString !== day)) continue;
+        if (d.status !== 'delivered') continue;
+        const delivered = d.deliveredAt || new Date(d.dateString + 'T00:00:00+05:30');
+        if (!Number.isFinite(+delivered) || !inDay(delivered, range)) continue;
         const key = [d.subscriptionId, d.dateString, d.slot].join('/');
         if (seen.has(key)) continue;
         seen.add(key);
