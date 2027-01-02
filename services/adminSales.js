@@ -39,10 +39,35 @@ function combined(filter, Legacy, legacyFilter) {
 }
 
 async function report(Order,Legacy,query) {
-    const match = {...dateFilter(query),status:{$in:['delivered','Delivered']},
-        paymentStatus:{$nin:['refunded','failed']}};
+    const DailyDelivery = require('../models/dailyDeliverySchema');
+    const Subscription = require('../models/subscriptionSchema');
+    const dates = dateFilter(query);
+    const range = dates.createdAt || {};
+    const match = {isSubscription:{$ne:true},'metadata.isSubscription':{$ne:true},
+        paymentStatus:{$nin:['refunded','failed']},
+        status:{$nin:['Cancelled','Rejected','cancelled','rejected','failed','payment_failed','refund_completed','refund_initiated']}};
+    const filter = field => dates.createdAt ? {...match,$or:[dates,{[field]:range}]} : match;
+    const dayRange = {};
+    if (query.startDate) dayRange.$gte = query.startDate;
+    if (query.endDate) dayRange.$lte = query.endDate;
+    const deliveryFilter = dates.createdAt ? {$or:[{deliveredAt:range},{deliveredAt:null,dateString:dayRange}]} : {};
+    const [orders, deliveries] = await Promise.all([
+        Order.aggregate([
+            ...combined({$and:[filter('deliveredTime'), mealScope]},Legacy,filter('deliveredAt')),
+            {$project:{createdAt:1,deliveredAt:1,deliveredTime:1,finalPrice:1,refundAmount:1,
+                paymentStatus:1,paymentMethod:1,status:1}}
+        ]),
+        DailyDelivery.find({...deliveryFilter,status:'delivered'})
+            .select('subscriptionId dateString slot quantity deliveredAt status').lean()
+    ]);
+    const ids = [...new Set(deliveries.map(d=>String(d.subscriptionId)))];
+    const plans = await Subscription.find(dates.createdAt ? {$or:[dates,{_id:{$in:ids}}]} : {})
+        .select('planType price duration quantity createdAt amountReceived paymentStatus').lean();
+    const totals = require('./dashboardSales')(orders, deliveries, plans, query.startDate, range);
+    const delivered = field => ({...match,status:{$in:['delivered','Delivered']},
+        ...(dates.createdAt ? {$or:[{[field]:range},{[field]:null,...dates}]} : {})});
     const [result] = await Order.aggregate([
-        ...combined({...match,...mealScope},Legacy,match),
+        ...combined({$and:[delivered('deliveredTime'), mealScope]},Legacy,delivered('deliveredAt')),
         {$set:{
             code:{$toUpper:{$trim:{input:{$ifNull:['$promoCode','']}}}},
             saving:{$ifNull:['$discount',0]},
@@ -67,6 +92,6 @@ async function report(Order,Legacy,query) {
                 {$sort:{expected:-1}}]
         }}
     ]).allowDiskUse(true);
-    return {...result,summary:result.summary[0] || {}};
+    return {...result,totals,summary:result.summary[0] || {}};
 }
 module.exports = {bill,report,combined,mealScope,dateFilter};
