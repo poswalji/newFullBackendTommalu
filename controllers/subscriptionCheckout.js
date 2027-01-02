@@ -64,7 +64,7 @@ async function buildDraft(body, user, online) {
         paymentStatus: amount ? 'pending' : 'paid', status: 'pending'
     });
     await subscription.validate();
-    return { amount, draft: { data: subscription.toObject(), referral } };
+    return { amount, draft: { data: subscription.toObject(), referral, addressLabel: deliveryAddress.label } };
 }
 
 async function submit(req, res) {
@@ -155,6 +155,8 @@ async function submit(req, res) {
         if (previous?.orderId) return completed(previous.orderId);
         throw error;
     } finally { await session.endSession(); }
+    await require('../services/addressBook').remember(User,data.userId,data.deliveryAddress,
+        data.mobileNumber,checkout.draft.addressLabel);
     return res.status(201).json({ success:true, data:subscription });
 }
 module.exports = { submit, ledger };

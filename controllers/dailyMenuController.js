@@ -861,7 +861,7 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
                 ? customAddress.trim() : customAddress.trim()+', '+area.trim(),
             city: 'Jaipur',
             pincode: '303002',
-            label: 'Home',
+            label: ['Home','Work','Other'].includes(req.body.addressLabel) ? req.body.addressLabel : 'Home',
             locationLink: locationLink || ''
         },
         items,
@@ -879,6 +879,7 @@ exports.placeOrder = catchAsync(async (req, res, next) => {
         area:route.area, assignedTo:route.assignedTo, assignedAt:route.assignedTo ? new Date() : undefined,
         notes: specialInstructions,
         metadata: {
+            addressLabel: ['Home','Work','Other'].includes(req.body.addressLabel) ? req.body.addressLabel : undefined,
             specialInstructions: specialInstructions,
             thaliType: thaliType,
             thaliName: thaliName,
@@ -993,12 +994,8 @@ async function finishMeal(checkout, paymentId, req, res) {
         await session.endSession();
     }
     receipt.schedule(Order, emailService, order._id);
-    if (req.user) {
-        const street = draft.deliveryAddress.street;
-        await User.updateOne({ _id: req.user._id, 'addresses.street': { $ne: street } },
-            { $push: { addresses: { street, city: 'Jaipur', pincode: '303002', label: 'Home' } } })
-            .catch(err => console.error('Could not save delivery address', err.message));
-    }
+    await require('../services/addressBook').remember(User, draft.userId,
+        {...draft.deliveryAddress,area},mobileNumber,draft.metadata.addressLabel);
     // Trigger Customer, Admin RTDB & FCM Notifications asynchronously
     // DO NOT await these so we don't block order creation
     const notify = (async () => {

@@ -858,37 +858,8 @@ exports.createOrderFromCart = asyncHandler(async (req, res, next) => {
         type: 'order_created', relatedId: newOrder._id, relatedModel: 'Order'
     }).catch(err => console.error('Customer notification failed:', err.message)));
 
-    // ✅ Save address to user if it's a new address (not in saved addresses)
-    try {
-        const user = await User.findById(userId);
-        if (user && user.addresses) {
-            // Check if this address already exists in user's saved addresses
-            const addressExists = user.addresses.some(addr =>
-                addr.street === deliveryAddress.street &&
-                addr.city === deliveryAddress.city &&
-                addr.pincode === deliveryAddress.pincode
-            );
-
-            // If address doesn't exist, save it
-            if (!addressExists) {
-                const newAddress = {
-                    label: deliveryAddress.label || 'Home',
-                    street: deliveryAddress.street,
-                    city: deliveryAddress.city,
-                    state: deliveryAddress.state || '',
-                    pincode: deliveryAddress.pincode,
-                    country: deliveryAddress.country || 'India',
-                    isDefault: user.addresses.length === 0, // Set as default if it's the first address
-                    coordinates: deliveryAddress.coordinates || null
-                };
-                user.addresses.push(newAddress);
-                await user.save();
-            }
-        }
-    } catch (err) {
-        // Log error but don't fail the order creation
-        console.error('Error saving address to user:', err);
-    }
+    await require('../services/addressBook').remember(User,userId,deliveryAddress,
+        req.body.mobileNumber || req.body.customerPhone || deliveryAddress.phone || req.user.phone,deliveryAddress.label);
 
     res.status(201).json({
         success: true,
