@@ -15,7 +15,7 @@ module.exports = async function transition(Model, original, patch) {
     if (!tiffin && original.paymentMethod==='cash_on_delivery')
       patch.paymentStatus=Model.modelName==='Order'?'paid':'received';
   }
-  return mongoose.connection.transaction(async session=>{
+  const result = await mongoose.connection.transaction(async session=>{
     const updated=await Model.findOneAndUpdate({
       _id:original._id,status:original.status,assignedTo:original.assignedTo || null,
       ...(tiffin ? {deliveryBoyId:original.deliveryBoyId || null} : {cashHandover:null})
@@ -31,4 +31,6 @@ module.exports = async function transition(Model, original, patch) {
     }
     return updated;
   });
+  require('./stopTracking').changed(result.assignedTo);
+  return result;
 };
