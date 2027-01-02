@@ -11,6 +11,7 @@ const emailService = require('../utils/emailService');
  * Create a notification and emit via Firebase Realtime Database and FCM Push
  */
 exports.createNotification = async ({
+  nextStopId,
   userId,
   title,
   message,
@@ -25,6 +26,8 @@ exports.createNotification = async ({
   try {
     // Create notification in database
     const notification = await Notification.create({
+      // A delivery record has one next-stop alert. Mongo's unique _id serializes concurrent sends.
+      ...(nextStopId ? { _id:nextStopId } : {}),
       userId,
       title,
       message,
@@ -140,6 +143,7 @@ exports.createNotification = async ({
 
     return notification;
   } catch (error) {
+    if (nextStopId && error.code === 11000) return null;
     console.error('Error creating notification:', error);
     throw error;
   }
@@ -504,4 +508,3 @@ exports.deleteAllNotifications = async (userId) => {
   const result = await Notification.deleteMany({ userId });
   return result;
 };
-

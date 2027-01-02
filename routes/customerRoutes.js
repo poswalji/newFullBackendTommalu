@@ -22,6 +22,7 @@ const orderController = require('../controllers/orderController');
 const { protect, restrictTo } = require('../middleware/authMiddleware'); // ✅ Import middleware
 
 router.use(protect);
+router.get('/stop-tracking', require('../utils/asyncHandler')(require('../services/stopTracking').myTracking));
 
 /**
  * @openapi

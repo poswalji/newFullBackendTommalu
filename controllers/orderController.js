@@ -557,6 +557,7 @@ exports.updateOrderStatus = asyncHandler(async (req, res, next) => {
     }
 
     // ✅ Special handling: When order is Rejected, cancel payment
+    require('../services/stopTracking').changed(updatedOrder.assignedTo);
     if (status === 'Rejected') {
         try {
             const payment = await Payment.findOne({ orderId: updatedOrder._id });
@@ -1146,6 +1147,7 @@ exports.updateOrderStatusAdmin = asyncHandler(async (req, res, next) => {
 
     // ✅ Send real-time notifications via Firebase Realtime Database
     // Notify customer about status update
+    require('../services/stopTracking').changed(updated.assignedTo);
     keepAlive(notificationService.notifyCustomerOrderUpdate(updated, status).catch(err => {
         console.error('Error notifying customer:', err);
     }));

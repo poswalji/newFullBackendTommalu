@@ -10,7 +10,8 @@ const models = {
 async function changeBatch(rows,mode,rider,confirm=false) {
   if (!Array.isArray(rows) || !rows.length) throw new AppError('Select deliveries',400);
   const groups = groupTargets(rows);
-  return mongoose.connection.transaction(async session=>{
+  const affected = new Set();
+  const result = await mongoose.connection.transaction(async session=>{
     if (rider && !await require('../models/deliveryBoy').exists({_id:rider._id,isActive:true}).session(session))
       throw new AppError('This rider is inactive',409);
     const pending = [], defaults = [];
@@ -25,6 +26,7 @@ async function changeBatch(rows,mode,rider,confirm=false) {
       for (const doc of docs) {
         const row = group.get(String(doc._id));
         const current = doc.assignedTo || doc.deliveryBoyId;
+        if (current) affected.add(String(current));
         const tiffin = source === 'DailyDelivery';
         const status = doc.status.toLowerCase();
         if (closed(status)) throw new AppError('Completed or cancelled stops cannot be changed',409);
@@ -70,5 +72,7 @@ async function changeBatch(rows,mode,rider,confirm=false) {
     if (defaults.length) await require('../models/subscriptionSchema').bulkWrite(defaults,{session});
     return {count};
   });
+  if (result.count) require('./stopTracking').changed(rider?._id,...affected);
+  return result;
 }
 module.exports = changeBatch;
