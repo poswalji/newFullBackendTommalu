@@ -1197,6 +1197,21 @@ exports.getDisputeById = asyncHandler(async (req, res, next) => {
   });
 });
 
+// Replies are public to the ticket owner and do not settle the ticket.
+exports.replyToDispute = asyncHandler(async (req,res) => {
+  const {id} = req.params;
+  const reply = typeof req.body?.reply === 'string' ? req.body.reply.trim() : '';
+  if (!/^[a-f0-9]{24}$/i.test(id) || !reply || reply.length > 500)
+    throw new AppError('Enter a reply of 1 to 500 characters.',400);
+  const ticket = await Dispute.findOneAndUpdate({
+    _id:id,status:{$in:['open','under_review','escalated']}
+  },{$push:{timeline:{action:'Admin reply',performedBy:req.user._id,notes:reply}}},
+    {new:true,runValidators:true});
+  if(!ticket) throw new AppError('Dispute is closed or unavailable.',409);
+  await require('../services/disputeNotifications')(ticket,'dispute_replied');
+  res.json({success:true,data:ticket});
+});
+
 // POST /api/admin/disputes/:id/resolve
 exports.resolveDispute = asyncHandler(async (req, res) => {
   const { id } = req.params;
@@ -1209,6 +1224,8 @@ exports.resolveDispute = asyncHandler(async (req, res) => {
       throw new AppError('Refund permission required.',403);
     const refund = await require('../services/disputeRefund').run(id,req.body,req.user._id);
     const data = await Dispute.findById(id).lean();
+    if (refund.state === 'completed' && data?.status === 'resolved')
+      await require('../services/disputeNotifications')(data,'dispute_resolved');
     return res.status(refund.state === 'pending' ? 202 : 200).json({
       success:true, data, message: refund.state === 'completed' ? 'Refund completed' :
         refund.state === 'failed' ? 'Refund failed. The dispute is still open.' : 'Refund awaiting confirmation.'
@@ -1223,6 +1240,7 @@ exports.resolveDispute = asyncHandler(async (req, res) => {
     $push:{timeline:{action:'Dispute resolved',performedBy:req.user._id,notes:notes.slice(0,500)}}
   },{new:true,runValidators:true});
   if (!data) throw new AppError('Ticket already handled or refund pending. Refresh the ticket.',409);
+  await require('../services/disputeNotifications')(data,'dispute_resolved');
   res.json({success:true,message:'Dispute resolved',data});
 });
 

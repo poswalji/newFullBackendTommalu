@@ -32,6 +32,7 @@ const notificationSchema = new mongoose.Schema({
       "payout_completed",
       "delivery_assigned",
       "dispute_created",
+      "dispute_replied",
       "dispute_resolved",
       "store_approved",
       "store_rejected",

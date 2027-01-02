@@ -23,6 +23,9 @@ test('admin dispute refunds with real Mongo transactions and intercepted Razorpa
   await mongoose.connect(db.getUri());
   nock.disableNetConnect();
   nock.enableNetConnect('127.0.0.1');
+  const fb=require('../utils/firebase');
+  fb.emitToUser=fb.sendUserPushNotification=async()=>{};
+  const notices=id=>require('../models/notificationSchema').countDocuments({type:'dispute_resolved',relatedId:id});
   const app = express();
   app.use(express.json());
   app.use('/admin',require('../routes/adminRoutes'));
@@ -104,6 +107,7 @@ test('admin dispute refunds with real Mongo transactions and intercepted Razorpa
     api().get(f.path+'/refunds/rfnd_'+f.ticket).reply(200,f.result());
     await f.post(check).expect(200);
     assert.equal((await Dispute.findById(f.ticket)).status,'resolved');
+    assert.equal(await notices(f.ticket),1);
   });
   await t.test('lost response preserves original idempotency key and amount',async()=>{
     const f=await fixture();f.verify();
@@ -131,6 +135,7 @@ test('admin dispute refunds with real Mongo transactions and intercepted Razorpa
     const fail=await f.post(partial).expect(200);
     assert.equal(fail.body.data.refund.state,'failed');
     assert.equal((await Dispute.findById(f.ticket)).status,'open');
+    assert.equal(await notices(f.ticket),0);
     assert.equal((await Payment.findById(f.paymentId)).refundAmount,0);
     f.verify();
     api().post(f.path+'/refund',body=>body.amount===11900).reply(200,f.result('processed',11900));

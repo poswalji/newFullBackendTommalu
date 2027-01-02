@@ -51,7 +51,7 @@ exports.createDispute = asyncHandler(async (req, res, next) => {
     'Customer created dispute'
   );
   
-  // TODO: Notify admin and store owner
+  await require('../services/disputeNotifications')(dispute,'dispute_created');
   
   res.status(201).json({
     success: true,
