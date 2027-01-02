@@ -1132,17 +1132,25 @@ exports.getDashboardStats = catchAsync(async (req, res, next) => {
     // We want orders that were placed today OR are still in an active/pending state from previous days.
     const dates = sales.dateFilter({startDate:todayStr,endDate:todayStr});
     const open = ['assigned','accepted','picked_up','Pending','Confirmed','OutForDelivery','preparing','ready','pending','confirmed','out_for_delivery'];
+    const Subscription = require('../models/subscriptionSchema');
+    const range = dates.createdAt;
     const match = { $or:[dates, {status:{ $in:open }}] };
-    const deliveries = Promise.resolve(DailyDelivery.find({ dateString: todayStr, status:{$ne:"skipped"} })
-        .lean()).catch(e => {
-            console.error("Error querying daily deliveries in dashboard stats:", e);
-            return [];
-        });
-    const orders = await Order.aggregate([
-        ...sales.combined({$and:[sales.mealScope,match]},HomemadeFoodOrder,match),
-        {$sort:{createdAt:-1}}
+    const [orders, deliveries] = await Promise.all([
+        Order.aggregate([
+            ...sales.combined({$and:[sales.mealScope,{$or:[match,{deliveredTime:range}]}]},
+                HomemadeFoodOrder, {$or:[match,{deliveredAt:range}]}),
+            {$sort:{createdAt:-1}}
+        ]),
+        DailyDelivery.find({status:{$ne:'skipped'}, $or:[
+            {dateString:todayStr}, {status:'delivered', deliveredAt:range}
+        ]}).select('subscriptionId dateString slot quantity deliveredAt assignedTo status').lean()
     ]);
-    const customerList = orders.map(o => {
+    const ids = deliveries.filter(d=>d.status==='delivered').map(d=>d.subscriptionId);
+    const plans = await Subscription.find({$or:[{_id:{$in:ids}}, dates]})
+        .select('planType price duration quantity createdAt amountReceived paymentStatus').lean();
+    const dailySales = require('../services/dashboardSales')(orders, deliveries, plans, todayStr, range);
+    const placedToday = o => o.createdAt >= range.$gte && o.createdAt < range.$lt;
+    const customerList = orders.filter(o=>placedToday(o) || open.includes(o.status)).map(o => {
         const view = o.legacy ? normalizeLegacyOrder(o) : normalizeNewOrder(o);
         return {id:o._id,name:view.customerName,phone:view.mobileNumber,
             area:o.deliveryAddress?.street,plates:view.quantity,mealType:view.mealType,
@@ -1162,7 +1170,7 @@ exports.getDashboardStats = catchAsync(async (req, res, next) => {
     }
 
     // Fetch today's tiffin deliveries (without double counting revenue)
-    const tiffinsToday = await deliveries;
+    const tiffinsToday = deliveries.filter(d=>d.dateString===todayStr);
 
     const tiffinDeliveriesCount = tiffinsToday.length;
     const dailyOrdersCount = todaysOrders.length;
@@ -1188,7 +1196,7 @@ exports.getDashboardStats = catchAsync(async (req, res, next) => {
                 lunchOrders, dinnerOrders, dailyOrdersCount,
                 lunchCount: lunchCount,
                 dinnerCount: dinnerCount,
-                totalRevenue, deliveredRevenue
+                totalRevenue, deliveredRevenue, ...dailySales
             },
             unifiedDelivery: {
                 dailyOrdersCount,
@@ -1737,3 +1745,4 @@ exports.createManualOrder = catchAsync(async (req,res)=>{
     }
     res.status(replayed?200:201).json({success:true,replayed,data:normalizeNewOrder(order)});
 });
+
