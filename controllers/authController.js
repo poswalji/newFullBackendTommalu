@@ -1,19 +1,18 @@
 const User = require("../models/user");
 const asyncHandler = require('../utils/asyncHandler');
 const AppError = require('../utils/appError');
-const { OAuth2Client } = require('google-auth-library');
+const googleIdentity = require('../utils/googleIdentity');
 const jwt = require('jsonwebtoken');
 const { sendVerificationEmail, sendPasswordResetEmail } = require('../utils/emailService');
 const crypto = require('crypto');
 
-// Google OAuth client
-const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+const sessions = require('../utils/sessions');
 
 exports.registerUser = asyncHandler(async (req, res, next) => {
     const { name, email, password, role, phone, addresses } = req.body;
 
     // ✅ Add basic validation
-    if (!name || !email || !password) {
+    if (!name || typeof email !== 'string' || typeof password !== 'string' || !email || !password) {
         return next(new AppError('Please provide name, email, and password', 400));
     }
 
@@ -24,7 +23,7 @@ exports.registerUser = asyncHandler(async (req, res, next) => {
     }
 
     // ✅ Generate 6-digit verification code
-    const verificationCode = Math.floor(100000 + Math.random() * 900000).toString();
+    const verificationCode = crypto.randomInt(100000, 1000000).toString();
     const verificationCodeExpires = new Date(Date.now() + 30 * 60 * 1000); // 30 minutes
 
     // ✅ Create user with additional fields (support addresses array)
@@ -80,14 +79,14 @@ exports.loginUser = asyncHandler(async (req, res, next) => {
     const { email, password } = req.body;
 
     // ✅ Check if email and password are provided
-    if (!email || !password) {
+    if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) {
         return next(new AppError('Please provide email and password', 400));
     }
 
     // Check if user exists && password is correct
     const user = await User.findOne({ email }).select('+password');
 
-    if (!user || !(await user.correctPassword(password))) {
+    if (!user || !user.password || !(await user.correctPassword(password))) {
         return next(new AppError('Incorrect email or password', 401));
     }
 
@@ -95,10 +94,10 @@ exports.loginUser = asyncHandler(async (req, res, next) => {
     // ✅ Check if email is verified
     if (!user.emailVerified) {
         // Generate new verification code if expired
-        const verificationCode = Math.floor(100000 + Math.random() * 900000).toString();
+        const verificationCode = crypto.randomInt(100000, 1000000).toString();
         const verificationCodeExpires = new Date(Date.now() + 30 * 60 * 1000); // 30 minutes
 
-        user.verificationCode = verificationCode;
+        user.verificationFailures = 0; user.verificationCode = verificationCode;
         user.verificationCodeExpires = verificationCodeExpires;
         await user.save({ validateBeforeSave: false });
 
@@ -122,29 +121,7 @@ exports.loginUser = asyncHandler(async (req, res, next) => {
         return next(error);
     }
 
-    // Generate tokens
-    const token = user.generateAuthToken();
-    const refreshToken = jwt.sign(
-        { id: user._id, type: 'refresh' },
-        process.env.REFRESH_JWT_SECRET || process.env.JWT_SECRET,
-        { expiresIn: process.env.REFRESH_JWT_EXPIRES_IN || '30d' }
-    );
-
-    // Cookie Options
-    const cookieOptions = {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
-        path: '/'
-    };
-
-    // If rememberMe is true, set maxAge to 30 days. Otherwise, leave undefined (Session Cookie)
-    if (req.body.rememberMe) {
-        cookieOptions.maxAge = 30 * 24 * 60 * 60 * 1000;
-    }
-
-    // Set httpOnly refresh cookie
-    res.cookie('refreshToken', refreshToken, cookieOptions);
+    const token = await sessions.issue(user, res, req.body.rememberMe === true);
 
     res.status(200).json({
         success: true,
@@ -164,9 +141,8 @@ exports.loginUser = asyncHandler(async (req, res, next) => {
 
 // ✅ NEW: Logout User
 exports.logoutUser = asyncHandler(async (req, res, next) => {
-    // Since we're using JWT tokens (stateless), logout is mainly client-side
-    // But we provide an endpoint for consistency
-    res.clearCookie('refreshToken', { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', path: '/' });
+    await sessions.revoke(req, res);
+
     res.status(200).json({
         success: true,
         message: 'Logged out successfully'
@@ -179,110 +155,29 @@ exports.logoutUser = asyncHandler(async (req, res, next) => {
 exports.googleAuth = asyncHandler(async (req, res, next) => {
     const { token: googleToken } = req.body;
 
-    console.log('🔐 Google auth called with token:', googleToken ? 'YES' : 'NO');
-
-    if (!googleToken) {
+    if (typeof googleToken !== 'string' || !googleToken || googleToken.length > 8192)
         return next(new AppError('Google token is required', 400));
+
+    const { email, name, googleId, authoritative } = await googleIdentity(googleToken);
+    let user = await User.findOne({ googleId }) || await User.findOne({ email });
+    if (user) {
+        if (user.status === 'suspended' || user.role === 'storeOwner')
+            return next(new AppError('Account unavailable', 403));
+        if (user.email !== email || (user.googleId && user.googleId !== googleId) ||
+            (!user.googleId && (!authoritative || !user.emailVerified)))
+            return next(new AppError('Please sign in with your existing method and verify your email.', 403));
+        if (!user.googleId || !user.emailVerified) {
+            user = await User.findOneAndUpdate({ _id: user._id, email,
+                $or: [{ googleId }, { googleId: null }, { googleId: '' }] },
+                { $set: { googleId, emailVerified: true }, $unset: { verificationCode: 1, verificationCodeExpires: 1 } },
+                { new: true });
+            if (!user) return next(new AppError('Account link failed', 409));
+        }
+    } else {
+        user = await User.create({ name: name || 'Google User', email, googleId,
+            emailVerified: true, role: 'customer', phone: '' });
     }
-
-    try {
-        console.log('🔄 Processing Google authentication...');
-
-        let email, name, picture, googleId;
-        const { jwtDecode } = require('jwt-decode');
-
-        // Try decoding as ID Token (JWT)
-        try {
-            const decoded = jwtDecode(googleToken);
-            if (decoded && decoded.email) {
-                email = decoded.email;
-                name = decoded.name;
-                picture = decoded.picture;
-                googleId = decoded.sub;
-            }
-        } catch (e) {
-            // Ignore decode error, likely an access token
-        }
-
-        // If decoding failed to get email, try fetching as Access Token
-        if (!email) {
-            console.log('⚠️ Token is not a JWT, trying as Access Token...');
-            const response = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-                headers: { Authorization: `Bearer ${googleToken}` }
-            });
-
-            if (!response.ok) {
-                console.error('❌ Google UserInfo Fetch Failed:', response.status, response.statusText);
-                const errorText = await response.text();
-                console.error('❌ Google Error Body:', errorText);
-                throw new Error('Failed to verify access token with Google');
-            }
-
-            const userData = await response.json();
-            email = userData.email;
-            name = userData.name;
-            picture = userData.picture;
-            googleId = userData.sub;
-        }
-
-        if (!email) {
-            throw new Error('Could not retrieve email from Google token');
-        }
-
-        console.log('👤 Google user info:', { email, name, googleId });
-
-        // ✅ Generate unique password for each Google user
-        const uniquePassword = 'google_' + googleId + '_' + Date.now();
-
-        // Check if user already exists
-        let user = await User.findOne({
-            $or: [
-                { email: email },
-                { googleId: googleId }
-            ]
-        });
-
-        if (user?.role==='storeOwner' || user?.status==='suspended') return next(new AppError('Account unavailable',403));
-        if (user) {
-            console.log('✅ Existing user found:', user.email);
-            // Update user data if needed
-            if (!user.googleId) {
-                user.googleId = googleId;
-                await user.save();
-            }
-        } else {
-            console.log('🆕 Creating new user from Google...');
-            // ✅ Create new user with unique data
-            user = await User.create({
-                name: name || 'Google User',
-                email: email,
-                password: uniquePassword, // ✅ Unique password for each user
-                googleId: googleId, // ✅ Unique Google ID
-                role: 'customer',
-                phone: "" // Default values
-            });
-            console.log('✅ New Google user created:', user.email);
-        }
-
-        // ✅ Generate unique JWT token
-        const token = user.generateAuthToken();
-        const refreshToken = jwt.sign(
-            { id: user._id, type: 'refresh' },
-            process.env.REFRESH_JWT_SECRET || process.env.JWT_SECRET,
-            { expiresIn: process.env.REFRESH_JWT_EXPIRES_IN || '30d' }
-        );
-
-        console.log('✅ Google auth successful for:', user.email);
-        console.log('🔑 Token generated for user:', user._id);
-
-        // Set httpOnly refresh cookie
-        res.cookie('refreshToken', refreshToken, {
-            httpOnly: true,
-            secure: process.env.NODE_ENV === 'production',
-            sameSite: 'lax',
-            maxAge: 30 * 24 * 60 * 60 * 1000,
-            path: '/'
-        });
+    const token = await sessions.issue(user, res);
 
         res.status(200).json({
             success: true,
@@ -301,11 +196,6 @@ exports.googleAuth = asyncHandler(async (req, res, next) => {
             }
         });
 
-    } catch (error) {
-        console.error('❌ Google auth error:', error);
-        console.error('❌ Error details:', error.message);
-        return next(new AppError('Google authentication failed: ' + error.message, 401));
-    }
 });
 
 // ✅ Get current user profile
@@ -357,17 +247,21 @@ exports.updateProfile = asyncHandler(async (req, res, next) => {
 // ✅ Change password
 exports.changePassword = asyncHandler(async (req, res, next) => {
     const { currentPassword, newPassword } = req.body;
-    if (!currentPassword || !newPassword) {
+    if (typeof currentPassword !== 'string' || typeof newPassword !== 'string' || !currentPassword || !newPassword) {
         return next(new AppError('currentPassword and newPassword are required', 400));
     }
 
     const user = await User.findById(req.user._id).select('+password');
     if (!user) return next(new AppError('User not found', 404));
 
-    const ok = await user.correctPassword(currentPassword);
+    const ok = user.password && await user.correctPassword(currentPassword);
     if (!ok) return next(new AppError('Current password is incorrect', 400));
 
     user.password = newPassword;
+    user.resetPasswordToken = undefined;
+    user.resetPasswordExpires = undefined;
+    user.sessions = [];
+    user.legacyDisabled = true;
     await user.save();
 
     res.status(200).json({ success: true, message: 'Password updated successfully' });
@@ -383,7 +277,7 @@ exports.deleteAccount = asyncHandler(async (req, res, next) => {
 exports.verifyEmail = asyncHandler(async (req, res, next) => {
     const { code, verificationToken } = req.body;
 
-    if (!code || !verificationToken) {
+    if (typeof code !== 'string' || !code || !verificationToken) {
         return next(new AppError('Verification code and token are required', 400));
     }
 
@@ -414,17 +308,26 @@ exports.verifyEmail = asyncHandler(async (req, res, next) => {
     }
 
     // Check if verification code matches
+    if (!user.verificationCode) return next(new AppError('Request a new code.', 400));
     if (user.verificationCode !== code) {
+        const attempt = await User.findOneAndUpdate(
+            { _id: user._id, verificationCode: user.verificationCode },
+            { $inc: { verificationFailures: 1 } }, { new: true }
+        ).select('+verificationFailures');
+        if (attempt?.verificationFailures >= 5) {
+            await User.updateOne({ _id: user._id, verificationCode: user.verificationCode },
+                { $unset: { verificationCode: 1, verificationCodeExpires: 1 } });
+        }
         return next(new AppError('Invalid verification code', 400));
     }
 
     // Check if verification code has expired
     if (user.verificationCodeExpires < new Date()) {
         // Generate new code
-        const newCode = Math.floor(100000 + Math.random() * 900000).toString();
+        const newCode = crypto.randomInt(100000, 1000000).toString();
         const newExpires = new Date(Date.now() + 30 * 60 * 1000);
 
-        user.verificationCode = newCode;
+        user.verificationFailures = 0; user.verificationCode = newCode;
         user.verificationCodeExpires = newExpires;
         await user.save({ validateBeforeSave: false });
 
@@ -438,28 +341,14 @@ exports.verifyEmail = asyncHandler(async (req, res, next) => {
         return next(new AppError('Verification code has expired. A new code has been sent to your email.', 400));
     }
 
-    // Verify the email
+    user.$where = { verificationCode: code, verificationCodeExpires: { $gt: new Date() } };
     user.emailVerified = true;
     user.verificationCode = undefined;
     user.verificationCodeExpires = undefined;
     await user.save({ validateBeforeSave: false });
 
     // Generate auth token for the user and refresh token
-    const token = user.generateAuthToken();
-    const refreshToken = jwt.sign(
-        { id: user._id, type: 'refresh' },
-        process.env.REFRESH_JWT_SECRET || process.env.JWT_SECRET,
-        { expiresIn: process.env.REFRESH_JWT_EXPIRES_IN || '30d' }
-    );
-
-    // Set httpOnly refresh cookie
-    res.cookie('refreshToken', refreshToken, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
-        maxAge: 30 * 24 * 60 * 60 * 1000,
-        path: '/'
-    });
+    const token = await sessions.issue(user, res);
 
     res.status(200).json({
         success: true,
@@ -484,34 +373,12 @@ exports.refreshToken = asyncHandler(async (req, res, next) => {
     const token = req.cookies && req.cookies.refreshToken;
     if (!token) return next(new AppError('Refresh token missing', 401));
 
-    try {
-        const decoded = jwt.verify(token, process.env.REFRESH_JWT_SECRET || process.env.JWT_SECRET);
-        if (!decoded || decoded.type !== 'refresh') return next(new AppError('Invalid refresh token', 401));
+    const decoded = sessions.readRefresh(token);
+    const user = await User.findById(decoded.id);
+    if (!user) return next(new AppError('Please sign in again.', 401));
+    const access = await sessions.issue(user, res, decoded.remember === true, token);
+    res.json({ success: true, token: access });
 
-        const user = await User.findById(decoded.id);
-        if (user?.role==='storeOwner' || user?.status==='suspended') return next(new AppError('Account unavailable',403));
-        if (!user) return next(new AppError('User not found', 401));
-
-        // Issue new access token and rotate refresh token
-        const newAccessToken = user.generateAuthToken();
-        const newRefreshToken = jwt.sign(
-            { id: user._id, type: 'refresh' },
-            process.env.REFRESH_JWT_SECRET || process.env.JWT_SECRET,
-            { expiresIn: process.env.REFRESH_JWT_EXPIRES_IN || '30d' }
-        );
-
-        res.cookie('refreshToken', newRefreshToken, {
-            httpOnly: true,
-            secure: process.env.NODE_ENV === 'production',
-            sameSite: 'lax',
-            maxAge: 30 * 24 * 60 * 60 * 1000,
-            path: '/'
-        });
-
-        res.status(200).json({ success: true, token: newAccessToken });
-    } catch (err) {
-        return next(new AppError('Invalid or expired refresh token', 401));
-    }
 });
 
 // ✅ Resend Verification Code
@@ -549,10 +416,10 @@ exports.resendVerificationCode = asyncHandler(async (req, res, next) => {
     }
 
     // Generate new verification code
-    const verificationCode = Math.floor(100000 + Math.random() * 900000).toString();
+    const verificationCode = crypto.randomInt(100000, 1000000).toString();
     const verificationCodeExpires = new Date(Date.now() + 30 * 60 * 1000); // 30 minutes
 
-    user.verificationCode = verificationCode;
+    user.verificationFailures = 0; user.verificationCode = verificationCode;
     user.verificationCodeExpires = verificationCodeExpires;
     await user.save({ validateBeforeSave: false });
 
@@ -611,7 +478,7 @@ exports.forgotPassword = asyncHandler(async (req, res, next) => {
 exports.resetPassword = asyncHandler(async (req, res, next) => {
     const { token, password } = req.body;
 
-    if (!token || !password) {
+    if (typeof token !== 'string' || typeof password !== 'string' || !token || !password) {
         return next(new AppError('Token and password are required', 400));
     }
 
@@ -633,28 +500,17 @@ exports.resetPassword = asyncHandler(async (req, res, next) => {
         return next(new AppError('Invalid or expired reset token', 400));
     }
 
-    // Update password
+    user.$where = { resetPasswordToken: hashedToken, resetPasswordExpires: { $gt: new Date() } };
+    user.emailVerified = true;
     user.password = password;
+    user.sessions = [];
+    user.legacyDisabled = true;
     user.resetPasswordToken = undefined;
     user.resetPasswordExpires = undefined;
     await user.save();
 
     // Generate new auth token
-    const authToken = user.generateAuthToken();
-    const refreshToken = jwt.sign(
-        { id: user._id, type: 'refresh' },
-        process.env.REFRESH_JWT_SECRET || process.env.JWT_SECRET,
-        { expiresIn: process.env.REFRESH_JWT_EXPIRES_IN || '30d' }
-    );
-
-    // Set httpOnly refresh cookie
-    res.cookie('refreshToken', refreshToken, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
-        maxAge: 30 * 24 * 60 * 60 * 1000,
-        path: '/'
-    });
+    const authToken = await sessions.issue(user, res);
 
     res.status(200).json({
         success: true,
