@@ -112,7 +112,7 @@ test('Express meal endpoints with real Mongo transactions and simulated Razorpay
   assert.equal(todayMenu.body.data.slots.lunch.deliveryTime,'11:30 AM–2:00 PM');
   assert.equal(todayMenu.body.data.slots.dinner.deliveryTime,'7:30–10:00 PM');
   const base = {idempotencyKey:'sample-checkout-online',customerName:'Fixture',customerEmail:'fixture@example.invalid',mobileNumber:'0000000000',
-    customAddress:'Fixture, Test',area:'Test',slot:'Lunch',quantity:2,itemsTotal:308,deliveryCharge:30,
+    addressLabel:'Work',customAddress:'Fixture, Test',area:'Test',slot:'Lunch',quantity:2,itemsTotal:308,deliveryCharge:30,
     expectedPaise:33800,lines:[{slot:'Lunch',thaliType:'regular',quantity:1,extraRotiCount:1},
     {slot:'Lunch',thaliType:'paneerSpecial',quantity:1}]};
   const gateway = nock('https://api.razorpay.com');
@@ -166,6 +166,9 @@ test('Express meal endpoints with real Mongo transactions and simulated Razorpay
   const order=await Order.findById(done.data.orderId);
   assert.equal(order.deliveryAddress.street,'Fixture, Test');
   assert.equal((await User.findById(customer._id)).addresses.length,1);
+  const savedPlace=(await User.findById(customer._id)).addresses[0];
+  assert.equal(savedPlace.phone,base.mobileNumber);
+  assert.equal(savedPlace.label,'Work');
   assert.equal(order.paymentStatus,'paid');
   assert.equal(order.finalPrice,338);
   assert.equal(order.items.length,3);

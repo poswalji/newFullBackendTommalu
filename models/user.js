@@ -67,6 +67,10 @@ const userSchema = new mongoose.Schema({
   // ✅ Multiple saved addresses
   addresses: [
     {
+      phone: {type:String,trim:true,match:/^\d{10}$/},
+      area: {type:String,trim:true,maxlength:80},
+      locationLink: {type:String,maxlength:500},
+      coordinates: {lat:Number,lng:Number},
       label: { type: String, enum: ["Home", "Work", "Other"], default: "Home" },
       street: { type: String, required: true },
       city: { type: String, required: true },
