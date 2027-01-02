@@ -311,7 +311,8 @@ exports.sendUserPushNotification = async (userId, title, body, dataPayload = {})
       stringifiedData[k] = String(dataPayload[k]);
     });
 
-    const collapseTag = stringifiedData.reviewId ? 'review-' + stringifiedData.reviewId
+    const collapseTag = stringifiedData.disputeId ? 'dispute-' + (stringifiedData.notificationId || stringifiedData.disputeId)
+      : stringifiedData.reviewId ? 'review-' + stringifiedData.reviewId
       : stringifiedData.orderId ? `order-${stringifiedData.orderId}` : (stringifiedData.type || 'tommalu-user-alert');
 
     const message = {

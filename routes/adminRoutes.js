@@ -161,6 +161,7 @@ router.patch('/menu/items/:id/disable', restrictAdminTo('superAdmin'), adminCont
 // Dispute Resolution
 router.get('/disputes', restrictAdminTo('superAdmin', 'supportAdmin'), adminController.listDisputes);
 router.get('/disputes/:id', restrictAdminTo('superAdmin', 'supportAdmin'), adminController.getDisputeById);
+router.post('/disputes/:id/reply', restrictAdminTo('superAdmin', 'supportAdmin'), adminController.replyToDispute);
 router.post('/disputes/:id/resolve', restrictAdminTo('superAdmin'), adminController.resolveDispute);
 router.post('/disputes/:id/escalate', restrictAdminTo('superAdmin'), adminController.escalateDispute);
 router.post('/disputes/:id/close', restrictAdminTo('superAdmin', 'supportAdmin'), adminController.closeDispute);
