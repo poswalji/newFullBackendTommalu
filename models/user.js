@@ -41,6 +41,8 @@ const userSchema = new mongoose.Schema({
     minlength: 6,
     select: false
   },
+  sessions: { type: [{ _id: false, sid: String, hash: String }], select: false, default: undefined },
+  legacyDisabled: { type: Boolean, select: false },
   googleId: {
     type: String,
     sparse: true // ✅ Allows multiple null values but unique for non-null
@@ -86,6 +88,7 @@ const userSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  verificationFailures: { type: Number, select: false },
   verificationCode: {
     type: String,
     select: false

@@ -1,3 +1,4 @@
+const { accountFilter } = require('../utils/sessions');
 // socket.js - Socket.io server setup
 const { Server } = require('socket.io');
 const jwt = require('jsonwebtoken');
@@ -40,9 +41,10 @@ exports.initializeSocket = (server) => {
       }
 
       const decoded = jwt.verify(token, process.env.JWT_SECRET);
-      const user = await User.findById(decoded.id).select('_id name email role');
+      if (decoded.type) return next(new Error('Invalid session'));
+      const user = await User.findOne(accountFilter(decoded)).select('_id name email role status');
       
-      if (!user) {
+      if (!user || user.status === 'suspended' || user.role === 'storeOwner') {
         return next(new Error('Authentication error: User not found'));
       }
 
@@ -127,5 +129,3 @@ exports.emitToAll = (event, data) => {
     io.emit(event, data);
   }
 };
-
-

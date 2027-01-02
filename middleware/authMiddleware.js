@@ -1,3 +1,4 @@
+const { accountFilter } = require('../utils/sessions');
 const jwt = require('jsonwebtoken');
 const User = require('../models/user');
 const asyncHandler = require('../utils/asyncHandler');
@@ -22,7 +23,7 @@ exports.protect = asyncHandler(async (req, res, next) => {
         if (decoded.type) return next(new AppError("Please sign in again.",401));
 
         // 3) Check if user still exists
-        const currentUser = await User.findById(decoded.id);
+        const currentUser = await User.findOne(accountFilter(decoded));
         if (!currentUser || currentUser.role==='storeOwner' || currentUser.status==='suspended') {
             return next(new AppError('The user belonging to this token no longer exists.', 401));
         }
@@ -46,7 +47,7 @@ exports.isLoggedIn = asyncHandler(async (req, res, next) => {
         try {
             const decoded = jwt.verify(token, process.env.JWT_SECRET);
             if (decoded.type) return next(new AppError("Please sign in again.",401));
-            const currentUser = await User.findById(decoded.id);
+            const currentUser = await User.findOne(accountFilter(decoded));
             if (currentUser && currentUser.role!=='storeOwner' && currentUser.status!=='suspended') {
                 req.user = currentUser;
             }

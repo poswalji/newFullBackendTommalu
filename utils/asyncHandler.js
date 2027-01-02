@@ -10,14 +10,10 @@ const asyncHandler = (fn) => (req, res, next) => {
       statusCode: err.statusCode || 500,
       path: req.path,
       method: req.method,
-      url: req.originalUrl || req.url,
+      url: (req.originalUrl || req.url || '').split('?')[0],
       ip: req.ip || req.connection?.remoteAddress,
       userAgent: req.get('user-agent'),
       userId: req.user?._id || 'anonymous',
-      body: !req.path.includes('/payroll/') && req.body && !['monthlySalary','joiningDate','password'].some(key => Object.hasOwn(req.body,key))
-        ? JSON.stringify(req.body).substring(0, 500) : undefined,
-      params: req.params,
-      query: req.query,
       timestamp: new Date().toISOString(),
     });
     next(err);
